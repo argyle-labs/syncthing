@@ -12,6 +12,24 @@ This repo is **self-contained** — the steps below run syncthing **by hand, wit
 
 ---
 
+## Deployed by orca
+
+`service.deploy` runs the official image `docker.io/syncthing/syncthing:1`
+with its data (config, device identity, index) in a `<instance>-data` volume
+at `/var/syncthing`, which is also the path backups capture. Host ports: the
+GUI from the primary route; sync (22000 tcp/udp) and local discovery
+(21027/udp) from routes of kind `sync` / `discovery`, else the defaults.
+
+### Migrating from `/config`
+
+Earlier descriptors named `/config` (the linuxserver image layout) as the data
+path. An instance deployed that way keeps its data under `/config`, and
+backups taken by the new descriptor capture `/var/syncthing` instead. Before
+redeploying such an instance with orca, stop it and copy its `/config`
+contents into the new data volume at `/var/syncthing` (the official image
+reads `config.xml`, `cert.pem` and `key.pem` from there), then deploy. Take a
+backup after the first start so the new path is covered.
+
 ## Run it without orca
 
 ### Docker Compose

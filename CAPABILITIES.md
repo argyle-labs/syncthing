@@ -24,7 +24,7 @@ route swap until this provider confirms the folder is in sync across members.
 
 ## Per-plugin code (the only work this repo owns)
 - [x] `provider` / `runtimes` / `default_port` / `capabilities` / `data_paths` — declarative descriptor
-- [ ] `workload_spec(runtime)` — *what* to run; `deploy_target` renders it to a container / LXC / VM
+- [x] `workload_spec(runtime)` — Docker/Podman: official image, data at `/var/syncthing`, host ports from routes (LXC/VM not yet)
 - [ ] `configure` — apply syncthing config via its upstream API
 - [ ] `status` — health + rich diagnostics returned in the typed `ServiceStatus.info`
 

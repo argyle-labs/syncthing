@@ -13,9 +13,32 @@
 
 use plugin_toolkit::client::Client;
 use plugin_toolkit::service::{
-    BoxFuture, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError, ServiceStatus,
-    WorkloadSpec,
+    BoxFuture, Mount, Routes, Runtime, ServiceBackend, ServiceCapability, ServiceError,
+    ServiceStatus, WorkloadSpec,
 };
+
+/// Host ports: the GUI from the primary route, sync and local discovery from
+/// routes of kind `sync` / `discovery` when present, else Syncthing's defaults.
+fn workload_ports(routes: &Routes) -> Vec<String> {
+    let host = |kind: &str, default: u16| {
+        routes
+            .find_kind(kind)
+            .and_then(|r| r.port)
+            .unwrap_or(default)
+    };
+    let sync = host("sync", 22000);
+    let disc = host("discovery", 21027);
+    vec![
+        format!("{}:8384", routes.publish_port(api::DEFAULT_PORT)),
+        format!("{sync}:22000/tcp"),
+        format!("{sync}:22000/udp"),
+        format!("{disc}:21027/udp"),
+    ]
+}
+
+/// Official image; its data directory holds config, identity and the index.
+const IMAGE: &str = "docker.io/syncthing/syncthing:1";
+const DATA_DIR: &str = "/var/syncthing";
 
 pub mod api;
 pub mod ignores;
@@ -71,19 +94,32 @@ impl ServiceBackend for SyncthingBackend {
     /// Proxmox guests when available) snapshots these. No backup/restore code
     /// here; those are inherited from ServiceBackend's defaults.
     fn data_paths(&self) -> Vec<String> {
-        vec!["/config".to_string()]
+        vec![DATA_DIR.to_string()]
     }
 
+    /// Shared folders are per-install and merged by the deploy target. The
+    /// spec has no restart-policy field, so surviving a host reboot
+    /// (`unless-stopped`) is the deploy target's default to apply.
     fn workload_spec<'a>(
         &'a self,
-        _runtime: Runtime,
-        _instance: &'a str,
-        _routes: &'a Routes,
+        runtime: Runtime,
+        instance: &'a str,
+        routes: &'a Routes,
     ) -> BoxFuture<'a, Result<WorkloadSpec, ServiceError>> {
-        // TODO: describe the syncthing workload (image/template, ports, mounts,
-        // env) for the chosen runtime. The deploy target turns this into a
-        // compose service / LXC config / VM. See deploy-target::WorkloadSpec.
-        Box::pin(async move { Err(ServiceError::unimplemented("syncthing.workload_spec")) })
+        Box::pin(async move {
+            match runtime {
+                Runtime::Docker | Runtime::Podman => Ok(WorkloadSpec {
+                    name: instance.to_string(),
+                    image: Some(IMAGE.to_string()),
+                    env: Vec::new(),
+                    mounts: vec![Mount::bind(format!("{instance}-data"), DATA_DIR)],
+                    ports: workload_ports(routes),
+                }),
+                Runtime::Lxc | Runtime::Vm => Err(ServiceError::unimplemented(
+                    "syncthing.workload_spec (lxc/vm)",
+                )),
+            }
+        })
     }
 
     fn configure<'a>(
@@ -170,5 +206,38 @@ mod tests {
     fn declares_provider() {
         let b = SyncthingBackend::new("syncthing");
         assert_eq!(b.provider(), "syncthing");
+    }
+
+    #[tokio::test]
+    async fn docker_workload_persists_data_and_publishes_sync_ports() {
+        let b = SyncthingBackend::new("syncthing");
+        let spec = b
+            .workload_spec(Runtime::Docker, "st", &Routes::default())
+            .await
+            .unwrap();
+        assert_eq!(spec.image.as_deref(), Some(IMAGE));
+        assert_eq!(spec.mounts[0].target, DATA_DIR);
+        assert!(spec.ports.iter().any(|p| p == "22000:22000/tcp"));
+        assert!(spec.ports.iter().any(|p| p.ends_with(":8384")));
+        assert!(b
+            .workload_spec(Runtime::Lxc, "st", &Routes::default())
+            .await
+            .is_err());
+    }
+
+    #[test]
+    fn host_ports_come_from_routes() {
+        use plugin_toolkit::route::Route;
+        let mut routes = Routes::new();
+        routes.push(Route::new("lan", "http", "10.0.0.5", Some(18384)));
+        routes.push(Route::mesh("sync", "10.0.0.5", Some(22001)));
+        let p = workload_ports(&routes);
+        assert_eq!(
+            p[0],
+            format!("{}:8384", routes.publish_port(api::DEFAULT_PORT))
+        );
+        assert!(p.contains(&"22001:22000/tcp".to_string()));
+        assert!(p.contains(&"21027:21027/udp".to_string()));
+        assert_eq!(SyncthingBackend::new("s").data_paths(), vec![DATA_DIR]);
     }
 }
