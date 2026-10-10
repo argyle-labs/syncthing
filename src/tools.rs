@@ -1,12 +1,16 @@
 //! syncthing tool surface.
 //!
 //!   - `syncthing.ignores.check_pbs`  whether a folder's ignore patterns exclude PBS datastore files
+//!   - `syncthing.folders.status`     folder errors, missing paths, peer connection and completion
+//!   - `syncthing.index.reset`        move a corrupt index aside so Syncthing rebuilds it (dry run by default)
 
 use plugin_toolkit::client::Client;
 use plugin_toolkit::prelude::*;
 
 use crate::api;
+use crate::health::{self, FolderHealth};
 use crate::ignores::{self, Violation};
+use crate::{execute, index};
 
 #[orca_struct(args)]
 pub struct IgnoresCheckPbsArgs {
@@ -94,6 +98,87 @@ async fn syncthing_ignores_check_pbs(
     let base = api::base_url(&args.member).map_err(|e| anyhow!(e))?;
     let key = api::api_key(&args.member).map_err(|e| anyhow!(e))?;
     check_pbs(&base, &key, &args.folder)
+}
+
+#[orca_struct(args)]
+pub struct FoldersStatusArgs {
+    /// Syncthing member (host) whose REST API is read.
+    #[arg(long)]
+    pub member: String,
+    /// Peer completion percent below which a folder is unhealthy.
+    #[arg(long, default_value_t = 100.0)]
+    #[serde(default = "full")]
+    pub min_completion: f64,
+}
+
+fn full() -> f64 {
+    100.0
+}
+
+#[orca_struct]
+pub struct FoldersStatusOutput {
+    pub ok: bool,
+    pub folders: Vec<FolderHealth>,
+}
+
+/// Per folder: state, errors (including an unmounted folder path), and per
+/// peer whether it is connected and how complete its copy is. Read-only.
+#[orca_tool(domain = "syncthing", verb = "folders.status", role = "any")]
+async fn syncthing_folders_status(
+    args: FoldersStatusArgs,
+    _ctx: &ToolCtx,
+) -> Result<FoldersStatusOutput> {
+    let base = api::base_url(&args.member).map_err(|e| anyhow!(e))?;
+    let key = api::api_key(&args.member).map_err(|e| anyhow!(e))?;
+    let folders = health::folders(&base, &key, args.min_completion)?;
+    Ok(FoldersStatusOutput {
+        ok: folders.iter().all(|f| f.ok),
+        folders,
+    })
+}
+
+#[orca_struct(args)]
+pub struct IndexResetArgs {
+    /// Syncthing member whose health is checked first.
+    #[arg(long)]
+    pub member: String,
+    /// Syncthing data directory on this host (holds `config.xml`).
+    #[arg(long)]
+    pub data_dir: String,
+    /// Move the index aside. Omitted, reports the plan only.
+    #[arg(long)]
+    #[serde(default)]
+    pub execute: bool,
+}
+
+/// Move a corrupt index database aside so Syncthing rebuilds it on the next
+/// start. Refused while the instance answers healthy. Identity and config are
+/// never touched; restart the instance afterwards.
+#[orca_tool(
+    domain = "syncthing",
+    verb = "index.reset",
+    role = "admin",
+    execute_gated = false
+)]
+async fn syncthing_index_reset(args: IndexResetArgs, ctx: &ToolCtx) -> Result<index::IndexReset> {
+    execute::require_admin("syncthing.index.reset", ctx)?;
+    let healthy = api::base_url(&args.member)
+        .and_then(|base| {
+            api::get_json::<plugin_toolkit::serde_json::Value>(
+                &Client::new(),
+                &base,
+                None,
+                "/rest/noauth/health",
+            )
+        })
+        .is_ok_and(|v| v.get("status").and_then(|s| s.as_str()) == Some("OK"));
+    let stamp = plugin_toolkit::time::Timestamp::now().compact();
+    index::reset(
+        std::path::Path::new(&args.data_dir),
+        &stamp,
+        healthy,
+        args.execute,
+    )
 }
 
 #[cfg(test)]
