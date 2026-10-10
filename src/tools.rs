@@ -152,8 +152,9 @@ pub struct IndexResetArgs {
 }
 
 /// Move a corrupt index database aside so Syncthing rebuilds it on the next
-/// start. Executes only with positive evidence the instance is down (its GUI
-/// port refuses connections) and only on the data dir that instance serves. Identity and config are
+/// start. Executes only with two positive signs the instance is down (its GUI
+/// port refuses connections and no `syncthing` process runs on this host) and
+/// only on the data dir whose GUI the probe reaches. Identity and config are
 /// never touched; restart the instance afterwards.
 #[orca_tool(
     domain = "syncthing",
@@ -165,7 +166,8 @@ async fn syncthing_index_reset(args: IndexResetArgs, ctx: &ToolCtx) -> Result<in
     execute::require_admin("syncthing.index.reset", ctx)?;
     let base = api::base_url(&args.member).map_err(|e| anyhow!(e))?;
     let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
-    index_reset_with(&args, &base, hostname.trim(), || {
+    let pids = index::syncthing_pids(std::path::Path::new("/proc"));
+    index_reset_with(&args, &base, hostname.trim(), pids, || {
         api::get_json::<plugin_toolkit::serde_json::Value>(
             &Client::new(),
             &base,
@@ -183,13 +185,14 @@ fn index_reset_with(
     args: &IndexResetArgs,
     base: &str,
     hostname: &str,
+    pids: std::result::Result<Vec<u32>, String>,
     probe: impl FnOnce() -> std::result::Result<Option<String>, String>,
 ) -> Result<index::IndexReset> {
     let dir = std::path::Path::new(&args.data_dir);
     index::check_binding(dir, base, hostname)?;
     let probe = index::Probe::classify(probe());
     let stamp = plugin_toolkit::time::Timestamp::now().compact();
-    index::reset(dir, &stamp, &probe, args.execute)
+    index::reset(dir, &stamp, &probe, &pids, args.execute)
 }
 
 #[cfg(test)]
@@ -253,14 +256,18 @@ mod tests {
     fn index_reset_refuses_a_healthy_or_unknown_instance() {
         let d = st_dir();
         let base = "http://127.0.0.1:8384";
-        let err = index_reset_with(&reset_args(&d, true), base, "h", || Ok(Some("OK".into())))
-            .unwrap_err();
+        let err = index_reset_with(&reset_args(&d, true), base, "h", Ok(vec![]), || {
+            Ok(Some("OK".into()))
+        })
+        .unwrap_err();
         assert!(err.to_string().contains("healthy"), "{err}");
-        let err = index_reset_with(&reset_args(&d, true), base, "h", || Err("timed out".into()))
-            .unwrap_err();
+        let err = index_reset_with(&reset_args(&d, true), base, "h", Ok(vec![]), || {
+            Err("timed out".into())
+        })
+        .unwrap_err();
         assert!(err.to_string().contains("cannot confirm"), "{err}");
         assert!(d.path().join("index-v2").exists());
-        let ok = index_reset_with(&reset_args(&d, true), base, "h", || {
+        let ok = index_reset_with(&reset_args(&d, true), base, "h", Ok(vec![]), || {
             Err("Connection refused".into())
         })
         .unwrap();
@@ -268,11 +275,30 @@ mod tests {
     }
 
     #[test]
+    fn index_reset_refuses_while_a_syncthing_process_runs() {
+        let d = st_dir();
+        let err = index_reset_with(
+            &reset_args(&d, true),
+            "http://127.0.0.1:8384",
+            "h",
+            Ok(vec![7]),
+            || Err("Connection refused".into()),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("still running"), "{err}");
+        assert!(d.path().join("index-v2").exists());
+    }
+
+    #[test]
     fn index_reset_refuses_another_members_data_dir() {
         let d = st_dir();
-        let err = index_reset_with(&reset_args(&d, false), "http://127.0.0.1:9999", "h", || {
-            Err("Connection refused".into())
-        })
+        let err = index_reset_with(
+            &reset_args(&d, false),
+            "http://127.0.0.1:9999",
+            "h",
+            Ok(vec![]),
+            || Err("Connection refused".into()),
+        )
         .unwrap_err();
         assert!(err.to_string().contains("not this member"), "{err}");
     }

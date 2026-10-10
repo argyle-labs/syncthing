@@ -72,6 +72,32 @@ pub fn gui_address(config_xml: &str) -> Option<String> {
     Some(gui[start..end].trim().to_string())
 }
 
+fn gui_host(addr: &str) -> &str {
+    let addr = addr.split_once("://").map_or(addr, |(_, r)| r);
+    if let Some(v6) = addr.strip_prefix('[') {
+        return v6.split(']').next().unwrap_or("");
+    }
+    addr.rsplit_once(':').map_or(addr, |(h, _)| h)
+}
+
+/// Pids of processes named `syncthing` under `proc_root`. `comm` is readable
+/// for every process, including those inside containers when read from the
+/// host's `/proc`. An unreadable `proc_root` is an error: no evidence.
+pub fn syncthing_pids(proc_root: &Path) -> std::result::Result<Vec<u32>, String> {
+    let rd = std::fs::read_dir(proc_root)
+        .map_err(|e| format!("cannot read {}: {e}", proc_root.display()))?;
+    let mut pids: Vec<u32> = rd
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let comm = std::fs::read_to_string(e.path().join("comm")).ok()?;
+            (comm.trim() == "syncthing").then_some(pid)
+        })
+        .collect();
+    pids.sort_unstable();
+    Ok(pids)
+}
+
 fn port_of(addr: &str) -> Option<&str> {
     addr.rsplit_once(':').map(|(_, p)| p.trim_end_matches('/'))
 }
@@ -92,10 +118,22 @@ pub fn check_binding(data_dir: &Path, member_url: &str, hostname: &str) -> Resul
         Some((h, p)) => (h.trim_matches(['[', ']']), p),
         None => (rest, "8384"),
     };
-    let local = matches!(host, "localhost" | "127.0.0.1" | "::1")
-        || (!hostname.is_empty() && host.eq_ignore_ascii_case(hostname));
+    let loopback = |h: &str| matches!(h, "localhost" | "127.0.0.1" | "::1");
+    let local = loopback(host) || (!hostname.is_empty() && host.eq_ignore_ascii_case(hostname));
     if !local {
         bail!("member URL host {host} is not this host ({hostname}); run index.reset where the member runs");
+    }
+    // The probe only says something about this instance if it reaches the
+    // address the GUI listens on.
+    let bind = gui_host(&gui);
+    let reaches = matches!(bind, "" | "0.0.0.0" | "::")
+        || bind.eq_ignore_ascii_case(host)
+        || (loopback(bind) && loopback(host));
+    if !reaches {
+        bail!(
+            "{} binds its GUI to {bind}, but the member URL probes {host}: the probe would not reach this instance",
+            data_dir.display()
+        );
     }
     if port_of(&gui) != Some(port) {
         bail!(
@@ -106,11 +144,26 @@ pub fn check_binding(data_dir: &Path, member_url: &str, hostname: &str) -> Resul
     Ok(())
 }
 
-/// Execute needs [`Probe::Refused`]; the dry run reports the plan and why it
-/// would be refused.
-pub fn reset(data_dir: &Path, stamp: &str, probe: &Probe, execute: bool) -> Result<IndexReset> {
+/// Execute needs two independent signs the instance is down: the GUI port
+/// refuses connections ([`Probe::Refused`]) and no `syncthing` process is
+/// running on this host (`pids` is `Ok` and empty). Any other syncthing on the
+/// host also blocks it, which fails closed. The dry run reports the plan.
+pub fn reset(
+    data_dir: &Path,
+    stamp: &str,
+    probe: &Probe,
+    pids: &std::result::Result<Vec<u32>, String>,
+    execute: bool,
+) -> Result<IndexReset> {
     let moves = plan(data_dir, stamp)?;
     if execute {
+        match pids {
+            Ok(p) if p.is_empty() => {}
+            Ok(p) => bail!("syncthing process(es) {p:?} still running on this host; stop them first"),
+            Err(why) => bail!(
+                "cannot confirm no syncthing process is running ({why}); refusing to move a possibly live index"
+            ),
+        }
         match probe {
             Probe::Refused => {}
             Probe::Healthy => {
@@ -158,7 +211,7 @@ mod tests {
     #[test]
     fn dry_run_plans_and_moves_nothing() {
         let d = data_dir();
-        let r = reset(d.path(), "t", &Probe::Refused, false).unwrap();
+        let r = reset(d.path(), "t", &Probe::Refused, &Ok(vec![]), false).unwrap();
         assert_eq!(r.moves.len(), 1);
         assert!(d.path().join("index-v2").exists());
     }
@@ -166,7 +219,7 @@ mod tests {
     #[test]
     fn execute_moves_only_the_index() {
         let d = data_dir();
-        let r = reset(d.path(), "t", &Probe::Refused, true).unwrap();
+        let r = reset(d.path(), "t", &Probe::Refused, &Ok(vec![]), true).unwrap();
         assert!(r.changed);
         assert!(!d.path().join("index-v2").exists());
         assert!(d.path().join("index-v2.corrupt-t/db").exists());
@@ -178,12 +231,26 @@ mod tests {
     #[test]
     fn refuses_a_healthy_instance_and_a_non_syncthing_dir() {
         let d = data_dir();
-        assert!(reset(d.path(), "t", &Probe::Healthy, true).is_err());
-        assert!(reset(d.path(), "t", &Probe::Unknown("timeout".into()), true).is_err());
-        assert!(reset(d.path(), "t", &Probe::Unknown("timeout".into()), false).is_ok());
+        assert!(reset(d.path(), "t", &Probe::Healthy, &Ok(vec![]), true).is_err());
+        assert!(reset(
+            d.path(),
+            "t",
+            &Probe::Unknown("timeout".into()),
+            &Ok(vec![]),
+            true
+        )
+        .is_err());
+        assert!(reset(
+            d.path(),
+            "t",
+            &Probe::Unknown("timeout".into()),
+            &Ok(vec![]),
+            false
+        )
+        .is_ok());
         assert!(d.path().join("index-v2").exists());
         let empty = tempfile::tempdir().unwrap();
-        assert!(reset(empty.path(), "t", &Probe::Refused, false).is_err());
+        assert!(reset(empty.path(), "t", &Probe::Refused, &Ok(vec![]), false).is_err());
     }
 
     #[test]
@@ -215,5 +282,45 @@ mod tests {
             "m"
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_running_or_unknown_process_list_blocks_execute() {
+        let d = data_dir();
+        assert!(reset(d.path(), "t", &Probe::Refused, &Ok(vec![42]), true).is_err());
+        assert!(reset(
+            d.path(),
+            "t",
+            &Probe::Refused,
+            &Err("no /proc".into()),
+            true
+        )
+        .is_err());
+        assert!(d.path().join("index-v2").exists());
+    }
+
+    #[test]
+    fn syncthing_pids_reads_comm() {
+        let p = tempfile::tempdir().unwrap();
+        for (pid, comm) in [("10", "syncthing\n"), ("11", "bash\n")] {
+            std::fs::create_dir(p.path().join(pid)).unwrap();
+            std::fs::write(p.path().join(pid).join("comm"), comm).unwrap();
+        }
+        std::fs::create_dir(p.path().join("self")).unwrap();
+        assert_eq!(syncthing_pids(p.path()).unwrap(), vec![10]);
+        assert!(syncthing_pids(&p.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn the_probe_must_reach_the_gui_bind_address() {
+        let d = tempfile::tempdir().unwrap();
+        let xml = |addr: &str| {
+            format!("<configuration><gui><address>{addr}</address></gui></configuration>")
+        };
+        std::fs::write(d.path().join("config.xml"), xml("127.0.0.1:8384")).unwrap();
+        assert!(check_binding(d.path(), "http://localhost:8384", "maple").is_ok());
+        assert!(check_binding(d.path(), "http://maple:8384", "maple").is_err());
+        std::fs::write(d.path().join("config.xml"), xml("[::]:8384")).unwrap();
+        assert!(check_binding(d.path(), "http://maple:8384", "maple").is_ok());
     }
 }
