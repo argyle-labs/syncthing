@@ -17,6 +17,25 @@ use plugin_toolkit::service::{
     ServiceStatus, WorkloadSpec,
 };
 
+/// Host ports: the GUI from the primary route, sync and local discovery from
+/// routes of kind `sync` / `discovery` when present, else Syncthing's defaults.
+fn workload_ports(routes: &Routes) -> Vec<String> {
+    let host = |kind: &str, default: u16| {
+        routes
+            .find_kind(kind)
+            .and_then(|r| r.port)
+            .unwrap_or(default)
+    };
+    let sync = host("sync", 22000);
+    let disc = host("discovery", 21027);
+    vec![
+        format!("{}:8384", routes.publish_port(api::DEFAULT_PORT)),
+        format!("{sync}:22000/tcp"),
+        format!("{sync}:22000/udp"),
+        format!("{disc}:21027/udp"),
+    ]
+}
+
 /// Official image; its data directory holds config, identity and the index.
 const IMAGE: &str = "docker.io/syncthing/syncthing:1";
 const DATA_DIR: &str = "/var/syncthing";
@@ -78,7 +97,7 @@ impl ServiceBackend for SyncthingBackend {
     /// Proxmox guests when available) snapshots these. No backup/restore code
     /// here; those are inherited from ServiceBackend's defaults.
     fn data_paths(&self) -> Vec<String> {
-        vec!["/config".to_string()]
+        vec![DATA_DIR.to_string()]
     }
 
     /// Shared folders are per-install and merged by the deploy target. The
@@ -97,12 +116,7 @@ impl ServiceBackend for SyncthingBackend {
                     image: Some(IMAGE.to_string()),
                     env: Vec::new(),
                     mounts: vec![Mount::bind(format!("{instance}-data"), DATA_DIR)],
-                    ports: vec![
-                        format!("{}:8384", routes.publish_port(api::DEFAULT_PORT)),
-                        "22000:22000/tcp".to_string(),
-                        "22000:22000/udp".to_string(),
-                        "21027:21027/udp".to_string(),
-                    ],
+                    ports: workload_ports(routes),
                 }),
                 Runtime::Lxc | Runtime::Vm => Err(ServiceError::unimplemented(
                     "syncthing.workload_spec (lxc/vm)",
@@ -212,5 +226,21 @@ mod tests {
             .workload_spec(Runtime::Lxc, "st", &Routes::default())
             .await
             .is_err());
+    }
+
+    #[test]
+    fn host_ports_come_from_routes() {
+        use plugin_toolkit::route::Route;
+        let mut routes = Routes::new();
+        routes.push(Route::new("lan", "http", "10.0.0.5", Some(18384)));
+        routes.push(Route::mesh("sync", "10.0.0.5", Some(22001)));
+        let p = workload_ports(&routes);
+        assert_eq!(
+            p[0],
+            format!("{}:8384", routes.publish_port(api::DEFAULT_PORT))
+        );
+        assert!(p.contains(&"22001:22000/tcp".to_string()));
+        assert!(p.contains(&"21027:21027/udp".to_string()));
+        assert_eq!(SyncthingBackend::new("s").data_paths(), vec![DATA_DIR]);
     }
 }

@@ -152,7 +152,8 @@ pub struct IndexResetArgs {
 }
 
 /// Move a corrupt index database aside so Syncthing rebuilds it on the next
-/// start. Refused while the instance answers healthy. Identity and config are
+/// start. Executes only with positive evidence the instance is down (its GUI
+/// port refuses connections) and only on the data dir that instance serves. Identity and config are
 /// never touched; restart the instance afterwards.
 #[orca_tool(
     domain = "syncthing",
@@ -162,23 +163,33 @@ pub struct IndexResetArgs {
 )]
 async fn syncthing_index_reset(args: IndexResetArgs, ctx: &ToolCtx) -> Result<index::IndexReset> {
     execute::require_admin("syncthing.index.reset", ctx)?;
-    let healthy = api::base_url(&args.member)
-        .and_then(|base| {
-            api::get_json::<plugin_toolkit::serde_json::Value>(
-                &Client::new(),
-                &base,
-                None,
-                "/rest/noauth/health",
-            )
-        })
-        .is_ok_and(|v| v.get("status").and_then(|s| s.as_str()) == Some("OK"));
+    let base = api::base_url(&args.member).map_err(|e| anyhow!(e))?;
+    let hostname = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
+    index_reset_with(&args, &base, hostname.trim(), || {
+        api::get_json::<plugin_toolkit::serde_json::Value>(
+            &Client::new(),
+            &base,
+            None,
+            "/rest/noauth/health",
+        )
+        .map(|v| v.get("status").and_then(|s| s.as_str()).map(str::to_string))
+    })
+}
+
+/// `probe` performs the health request. The HTTP client runs on this thread:
+/// capability calls go through a sink installed thread-locally on the
+/// plugin's socket thread, so they cannot be moved to another thread.
+fn index_reset_with(
+    args: &IndexResetArgs,
+    base: &str,
+    hostname: &str,
+    probe: impl FnOnce() -> std::result::Result<Option<String>, String>,
+) -> Result<index::IndexReset> {
+    let dir = std::path::Path::new(&args.data_dir);
+    index::check_binding(dir, base, hostname)?;
+    let probe = index::Probe::classify(probe());
     let stamp = plugin_toolkit::time::Timestamp::now().compact();
-    index::reset(
-        std::path::Path::new(&args.data_dir),
-        &stamp,
-        healthy,
-        args.execute,
-    )
+    index::reset(dir, &stamp, &probe, args.execute)
 }
 
 #[cfg(test)]
@@ -217,5 +228,52 @@ mod tests {
         assert!(evaluate("pbs", ig(r#"{"ignore":[".lock","*.tmp_*"]}"#)).ok);
         assert!(!evaluate("pbs", ig(r#"{"ignore":[".chunks"],"expanded":null}"#)).ok);
         assert!(evaluate("pbs", ig("{}")).ok);
+    }
+
+    fn st_dir() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(
+            d.path().join("config.xml"),
+            "<configuration><gui><address>127.0.0.1:8384</address></gui></configuration>",
+        )
+        .unwrap();
+        std::fs::create_dir(d.path().join("index-v2")).unwrap();
+        d
+    }
+
+    fn reset_args(d: &tempfile::TempDir, execute: bool) -> IndexResetArgs {
+        IndexResetArgs {
+            member: "m".into(),
+            data_dir: d.path().to_string_lossy().into_owned(),
+            execute,
+        }
+    }
+
+    #[test]
+    fn index_reset_refuses_a_healthy_or_unknown_instance() {
+        let d = st_dir();
+        let base = "http://127.0.0.1:8384";
+        let err = index_reset_with(&reset_args(&d, true), base, "h", || Ok(Some("OK".into())))
+            .unwrap_err();
+        assert!(err.to_string().contains("healthy"), "{err}");
+        let err = index_reset_with(&reset_args(&d, true), base, "h", || Err("timed out".into()))
+            .unwrap_err();
+        assert!(err.to_string().contains("cannot confirm"), "{err}");
+        assert!(d.path().join("index-v2").exists());
+        let ok = index_reset_with(&reset_args(&d, true), base, "h", || {
+            Err("Connection refused".into())
+        })
+        .unwrap();
+        assert!(ok.changed && !d.path().join("index-v2").exists());
+    }
+
+    #[test]
+    fn index_reset_refuses_another_members_data_dir() {
+        let d = st_dir();
+        let err = index_reset_with(&reset_args(&d, false), "http://127.0.0.1:9999", "h", || {
+            Err("Connection refused".into())
+        })
+        .unwrap_err();
+        assert!(err.to_string().contains("not this member"), "{err}");
     }
 }
