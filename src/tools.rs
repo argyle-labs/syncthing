@@ -13,7 +13,6 @@ use plugin_toolkit::client::Client;
 use plugin_toolkit::prelude::*;
 
 use crate::api;
-use crate::execute;
 use crate::ignores::{self, Violation};
 
 #[endpoint_resource(plugin = "syncthing")]
@@ -266,7 +265,7 @@ async fn syncthing_ignore_perms_sync(
     args: IgnorePermsSyncArgs,
     ctx: &ToolCtx,
 ) -> Result<IgnorePermsSync> {
-    execute::require_admin("syncthing.ignore_perms.sync", ctx)?;
+    require_admin("syncthing.ignore_perms.sync", ctx)?;
     let t = api::resolve(&args.name).await.map_err(|e| anyhow!(e))?;
     ignore_perms_sync(
         &args.name,
