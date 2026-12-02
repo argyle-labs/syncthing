@@ -456,8 +456,8 @@ mod tests {
             can_mutate: true,
         };
         for (ctx, want) in [
-            (ctx(dir.path()), "no caller identity"),
-            (ctx(dir.path()).with_auth(user), "requires role 'admin'"),
+            (ctx(dir.path()), "permission denied (ref "),
+            (ctx(dir.path()).with_auth(user), "permission denied (ref "),
         ] {
             let args = IgnorePermsSyncArgs {
                 name: "m".into(),
