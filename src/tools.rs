@@ -28,10 +28,10 @@ pub struct SyncthingEndpoint {
 
 #[orca_struct(args)]
 pub struct IgnoresCheckPbsArgs {
-    /// Registered syncthing endpoint name.
+    #[orca(description = "Registered syncthing endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Folder id holding a PBS datastore.
+    #[orca(description = "Folder id holding a PBS datastore.")]
     #[arg(long)]
     pub folder: String,
 }
@@ -40,9 +40,9 @@ pub struct IgnoresCheckPbsArgs {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoresCheckPbs {
     pub folder: String,
-    /// Ignore lines as Syncthing reports them, `#include`s expanded.
+    #[orca(description = "Ignore lines as Syncthing reports them, `#include`s expanded.")]
     pub patterns: Vec<String>,
-    /// Whether every PBS datastore path replicates.
+    #[orca(description = "Whether every PBS datastore path replicates.")]
     pub ok: bool,
     pub violations: Vec<Violation>,
 }
@@ -107,10 +107,13 @@ pub fn check_pbs(endpoint: &str, base: &str, key: &str, folder: &str) -> Result<
     Ok(evaluate(folder, ig))
 }
 
-/// Check that a PBS datastore folder's ignore patterns let chunks, indexes,
-/// blobs and owner files replicate; a replica missing them cannot restore.
-/// Read-only.
-#[orca_tool(domain = "syncthing", verb = "ignores.check_pbs", role = "any")]
+#[orca_tool(
+    id = "01a267c5-885e-7a9a-a279-d4f1f82955fe",
+    domain = "syncthing",
+    verb = "ignores.check_pbs",
+    role = "any",
+    description = "Check that a PBS datastore folder's ignore patterns let chunks, indexes, blobs and owner files replicate; a replica missing them cannot restore. Read-only."
+)]
 async fn syncthing_ignores_check_pbs(
     args: IgnoresCheckPbsArgs,
     _ctx: &ToolCtx,
@@ -121,14 +124,15 @@ async fn syncthing_ignores_check_pbs(
 
 #[orca_struct(args)]
 pub struct IgnorePermsSyncArgs {
-    /// Registered syncthing endpoint name.
+    #[orca(description = "Registered syncthing endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Folder id whose backing path cannot `chmod` (SMB, NFS with
-    /// root_squash, Unraid shfs).
+    #[orca(
+        description = "Folder id whose backing path cannot `chmod` (SMB, NFS with root_squash, Unraid shfs)."
+    )]
     #[arg(long)]
     pub folder: String,
-    /// Report drift and change nothing.
+    #[orca(description = "Report drift and change nothing.")]
     #[arg(long)]
     #[serde(default)]
     pub dry_run: bool,
@@ -139,11 +143,13 @@ pub struct IgnorePermsSyncArgs {
 pub struct IgnorePermsSync {
     pub folder: String,
     pub path: String,
-    /// `ignorePerms` before this call.
+    #[orca(description = "`ignorePerms` before this call.")]
     pub ignore_perms: bool,
-    /// Current folder errors that are permission-setting failures.
+    #[orca(description = "Current folder errors that are permission-setting failures.")]
     pub chmod_errors: Vec<String>,
-    /// True only when this call wrote the folder config; a dry run never does.
+    #[orca(
+        description = "True only when this call wrote the folder config; a dry run never does."
+    )]
     pub changed: bool,
     pub dry_run: bool,
 }
@@ -250,12 +256,9 @@ pub fn ignore_perms_sync(
     })
 }
 
-/// **Remediation.** Turn on a folder's Ignore Permissions through the REST
-/// config API. Syncthing applies file modes on sync; on a share that refuses
-/// `chmod` every such item fails and the folder never converges. Reports the
-/// folder's current chmod failures either way. Idempotent; writes only when
-/// `ignorePerms` is off, then reads it back.
 #[orca_tool(
+    id = "01a267c5-885e-7e5b-b518-47020d943095",
+    description = "**Remediation.** Turn on a folder's Ignore Permissions through the REST config API. Syncthing applies file modes on sync; on a share that refuses `chmod` every such item fails and the folder never converges. Reports the folder's current chmod failures either way. Idempotent; writes only when `ignorePerms` is off, then reads it back.",
     domain = "syncthing",
     verb = "ignore_perms.sync",
     role = "admin",
@@ -278,10 +281,12 @@ async fn syncthing_ignore_perms_sync(
 
 #[orca_struct(args)]
 pub struct FoldersHealthArgs {
-    /// Registered syncthing endpoint name.
+    #[orca(description = "Registered syncthing endpoint name.")]
     #[arg(long)]
     pub name: String,
-    /// Seconds a folder may sit in a scanning state before it counts as stalled.
+    #[orca(
+        description = "Seconds a folder may sit in a scanning state before it counts as stalled."
+    )]
     #[arg(long, default_value_t = 3600)]
     #[serde(default = "default_scan_stall_secs")]
     pub scan_stall_secs: i64,
@@ -406,10 +411,13 @@ pub fn folders_health(
     })
 }
 
-/// **Detection.** Report each unpaused folder's state and flag folders in
-/// error, with pull errors, or stuck scanning past `--scan-stall-secs`.
-/// Read-only.
-#[orca_tool(domain = "syncthing", verb = "folders.health", role = "any")]
+#[orca_tool(
+    id = "01a267c5-885e-7286-b68e-36abd05cd200",
+    domain = "syncthing",
+    verb = "folders.health",
+    role = "any",
+    description = "**Detection.** Report each unpaused folder's state and flag folders in error, with pull errors, or stuck scanning past `--scan-stall-secs`. Read-only."
+)]
 async fn syncthing_folders_health(
     args: FoldersHealthArgs,
     _ctx: &ToolCtx,
