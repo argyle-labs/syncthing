@@ -150,7 +150,7 @@ pub fn get_json<T: serde::de::DeserializeOwned>(
         req = req.header("X-API-Key", k);
     }
     let resp = client
-        .send(req)
+        .send(&req)
         .map_err(|e| transport_error("GET", endpoint, path, e))?;
     if !resp.is_success() {
         return Err(format!("{endpoint}{path}: HTTP {}", resp.status));
@@ -175,7 +175,7 @@ pub fn send_json<B: serde::Serialize>(
         .json(body)
         .map_err(|e| format!("encode {method} {endpoint}{path}: {e}"))?;
     let resp = client
-        .send(req)
+        .send(&req)
         .map_err(|e| transport_error(method, endpoint, path, e))?;
     if !resp.is_success() {
         return Err(format!("{endpoint}{path}: HTTP {}", resp.status));
