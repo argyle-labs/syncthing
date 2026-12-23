@@ -20,5 +20,5 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
         .service(SyncthingBackend::new("syncthing"))
         .replication(SyncthingReplication::new("syncthing"))
         .tools(["syncthing."])
-        .serve(&plugin_toolkit::tool_registry::INVENTORY_DISPATCHER)
+        .serve()
 }
