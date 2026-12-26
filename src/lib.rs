@@ -13,7 +13,7 @@
 
 use plugin_toolkit::client::Client;
 use plugin_toolkit::service::{
-    BoxFuture, Routes, Runtime, ServiceBackend, ServiceError, ServiceStatus, WorkloadSpec,
+    BoxFuture, Routes, Runtime, ServiceBackend, ServiceError, ServiceStatus,
 };
 
 pub mod api;
@@ -45,7 +45,7 @@ impl ServiceBackend for SyncthingBackend {
     }
 
     /// Runtimes syncthing can be placed on. `service.deploy` hands the
-    /// `workload_spec` below to a matching deploy target — this backend never
+    /// `workload_spec` to a matching deploy target — this backend never
     /// drives pct/docker itself (that mechanic lives in the deploy-target domain).
     fn runtimes(&self) -> Vec<Runtime> {
         vec![Runtime::Docker, Runtime::Podman, Runtime::Lxc, Runtime::Vm]
@@ -61,28 +61,6 @@ impl ServiceBackend for SyncthingBackend {
     /// here; those are inherited from ServiceBackend's defaults.
     fn data_paths(&self) -> Vec<String> {
         vec!["/config".to_string()]
-    }
-
-    fn workload_spec<'a>(
-        &'a self,
-        _runtime: Runtime,
-        _instance: &'a str,
-        _routes: &'a Routes,
-    ) -> BoxFuture<'a, Result<WorkloadSpec, ServiceError>> {
-        // TODO: describe the syncthing workload (image/template, ports, mounts,
-        // env) for the chosen runtime. The deploy target turns this into a
-        // compose service / LXC config / VM. See deploy-target::WorkloadSpec.
-        Box::pin(async move { Err(ServiceError::unimplemented("syncthing.workload_spec")) })
-    }
-
-    fn configure<'a>(
-        &'a self,
-        _instance: &'a str,
-        _routes: &'a Routes,
-        _config: &'a str,
-    ) -> BoxFuture<'a, Result<(), ServiceError>> {
-        // TODO: apply syncthing-specific config idempotently.
-        Box::pin(async move { Err(ServiceError::unimplemented("syncthing.configure")) })
     }
 
     /// Liveness + version for one instance.
