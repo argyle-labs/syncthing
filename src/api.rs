@@ -25,14 +25,14 @@ pub const PROVIDER: &str = "syncthing";
 const TIMEOUT_MS: u64 = 8_000;
 
 /// A registered endpoint's reachable base URL and API key.
-pub struct Target {
+pub struct SyncthingTarget {
     pub base: String,
     pub key: secrets::Secret<String>,
 }
 
 /// Resolve a registered `syncthing` endpoint: the first reachable route and the
 /// API key stored against the endpoint by `syncthing.create --apikey`.
-pub async fn resolve(endpoint: &str) -> Result<Target, String> {
+pub async fn resolve(endpoint: &str) -> Result<SyncthingTarget, String> {
     let row = endpoint_db::require(endpoint).map_err(|e| e.to_string())?;
     let key = api_key(endpoint)?;
     let base = route::resolve_reachable(endpoint, &row.routes, row.insecure)
@@ -40,7 +40,7 @@ pub async fn resolve(endpoint: &str) -> Result<Target, String> {
         .map_err(|e| format!("syncthing endpoint '{endpoint}': {e}"))?;
     let base = base.trim_end_matches('/').to_string();
     require_tls(endpoint, &base, row.allow_plaintext)?;
-    Ok(Target { base, key })
+    Ok(SyncthingTarget { base, key })
 }
 
 /// The API key grants full control of the node, so it is only sent over
@@ -70,7 +70,7 @@ pub fn api_key(endpoint: &str) -> Result<secrets::Secret<String>, String> {
 /// The kind of a transport failure. Tool errors reach `role = "any"` callers
 /// and the host's error text embeds the route, so only the kind is surfaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ErrorKind {
+enum SyncthingErrorKind {
     ConnectionRefused,
     Timeout,
     Tls,
@@ -79,7 +79,7 @@ enum ErrorKind {
     Other,
 }
 
-impl ErrorKind {
+impl SyncthingErrorKind {
     fn classify(err: &plugin_toolkit::anyhow::Error) -> Self {
         if let Some(io) = err.downcast_ref::<std::io::Error>() {
             use std::io::ErrorKind as Io;
@@ -125,7 +125,7 @@ fn transport_error(
     path: &str,
     err: plugin_toolkit::anyhow::Error,
 ) -> String {
-    let kind = ErrorKind::classify(&err);
+    let kind = SyncthingErrorKind::classify(&err);
     plugin_toolkit::tracing::debug!(endpoint, path, method, error = %format!("{err:#}"), "syncthing request failed");
     format!("{method} {endpoint}{path}: {}", kind.as_str())
 }
@@ -301,14 +301,14 @@ mod tests {
     fn io_errors_classify_by_kind() {
         use std::io::{Error, ErrorKind as Io};
         let cases = [
-            (Io::ConnectionRefused, ErrorKind::ConnectionRefused),
-            (Io::TimedOut, ErrorKind::Timeout),
-            (Io::HostUnreachable, ErrorKind::Unreachable),
-            (Io::NetworkUnreachable, ErrorKind::Unreachable),
+            (Io::ConnectionRefused, SyncthingErrorKind::ConnectionRefused),
+            (Io::TimedOut, SyncthingErrorKind::Timeout),
+            (Io::HostUnreachable, SyncthingErrorKind::Unreachable),
+            (Io::NetworkUnreachable, SyncthingErrorKind::Unreachable),
         ];
         for (io, kind) in cases {
             let err = plugin_toolkit::anyhow::Error::new(Error::new(io, "x"));
-            assert_eq!(ErrorKind::classify(&err), kind);
+            assert_eq!(SyncthingErrorKind::classify(&err), kind);
         }
     }
 

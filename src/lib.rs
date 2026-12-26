@@ -99,10 +99,11 @@ fn probe(
     client: &Client,
     instance: &str,
     health_base: &str,
-    target: Result<api::Target, String>,
+    target: Result<api::SyncthingTarget, String>,
 ) -> Result<ServiceStatus, ServiceError> {
-    let health: Health = api::get_json(client, instance, health_base, None, "/rest/noauth/health")
-        .map_err(ServiceError::Other)?;
+    let health: SyncthingHealth =
+        api::get_json(client, instance, health_base, None, "/rest/noauth/health")
+            .map_err(ServiceError::Other)?;
     let healthy = health.status.eq_ignore_ascii_case("ok");
 
     let detail = match target.and_then(|t| {
@@ -129,7 +130,7 @@ fn probe(
 
 /// `/rest/noauth/health` — `{"status":"OK"}`. Unauthenticated by design.
 #[derive(Debug, serde::Deserialize)]
-struct Health {
+struct SyncthingHealth {
     #[serde(default)]
     status: String,
 }
@@ -183,7 +184,7 @@ mod tests {
     #[test]
     fn key_goes_only_to_the_endpoint_base_never_the_service_route() {
         let seen = std::sync::Arc::default();
-        let target = api::Target {
+        let target = api::SyncthingTarget {
             base: "http://endpoint.test:8384".into(),
             key: plugin_toolkit::secrets::Secret::new("k".to_string()),
         };
