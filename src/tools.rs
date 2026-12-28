@@ -220,7 +220,7 @@ pub fn ignore_perms_sync(
     domain = "syncthing",
     verb = "ignore_perms.sync",
     role = "admin",
-    execute_gated = false
+    core_planned = false
 )]
 async fn syncthing_ignore_perms_sync(
     args: IgnorePermsSyncArgs,
