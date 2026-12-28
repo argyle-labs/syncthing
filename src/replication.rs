@@ -8,8 +8,8 @@ use plugin_toolkit::time::Timestamp;
 
 use crate::node::{self, Node};
 use crate::rest::{
-    self, Connections, DbStatus, Device, Folder, FolderDevice, FolderErrors, FolderShare,
-    NewDevice, Paused,
+    self, Completion, Connections, DbStatus, Device, Folder, FolderDevice, FolderErrors,
+    FolderShare, FolderType, NewDevice, Paused,
 };
 
 #[derive(Debug, Clone)]
@@ -68,17 +68,29 @@ struct Reading {
     db: DbStatus,
     errors: FolderErrors,
     connections: Connections,
+    completions: Vec<(String, Completion)>,
 }
 
 impl Reading {
-    fn take(client: &Client, node: &Node, folder: &str) -> Result<Option<Self>, String> {
+    fn take(
+        client: &Client,
+        node: &Node,
+        folder: &str,
+        peers: &[&str],
+    ) -> Result<Option<Self>, String> {
         let Some(folder) = node.folder(client, folder)? else {
             return Ok(None);
         };
+        let mut completions = Vec::with_capacity(peers.len());
+        for peer in peers {
+            let c = node.get(client, &rest::completion_path(&folder.id, peer))?;
+            completions.push(((*peer).to_owned(), c));
+        }
         Ok(Some(Self {
             db: node.get(client, &rest::db_status_path(&folder.id))?,
             errors: node.get(client, &rest::folder_errors_path(&folder.id))?,
             connections: node.get(client, rest::CONNECTIONS)?,
+            completions,
             folder,
         }))
     }
@@ -99,6 +111,7 @@ fn observe(
         db,
         errors,
         connections,
+        completions,
     } = reading;
     let mode = member_mode(&folder.folder_type)
         .ok_or_else(|| format!("unknown folder type `{}`", folder.folder_type))?;
@@ -130,18 +143,43 @@ fn observe(
     if let Some(e) = db.error.as_deref().filter(|e| !e.is_empty()) {
         problems.push(e.to_owned());
     }
-    if !errors.is_empty() {
-        problems.push(format!("{} pull error(s)", errors.len()));
+    let pull_errors = db
+        .pull_errors
+        .max(db.errors)
+        .max(i64::try_from(errors.len()).unwrap_or(i64::MAX));
+    if pull_errors > 0 {
+        problems.push(format!("{pull_errors} pull error(s)"));
     }
-    if db.need_bytes > 0 || db.need_items > 0 {
-        problems.push(format!("behind by {} bytes", db.need_bytes));
+    if db.need_bytes > 0 || db.need_total_items > 0 || db.need_deletes > 0 {
+        problems.push(format!(
+            "behind by {} item(s), {} deletion(s), {} bytes",
+            db.need_total_items, db.need_deletes, db.need_bytes
+        ));
     }
-    if mode == MemberMode::SendReceive
+    if db.receive_only_total_items > 0 {
+        problems.push(format!(
+            "{} local change(s) held back by receive_only",
+            db.receive_only_total_items
+        ));
+    }
+    for (peer, c) in &completions {
+        if !c.complete() {
+            problems.push(format!(
+                "peer {} incomplete here (remote state `{}`, {} item(s), {} deletion(s), {} bytes)",
+                short(peer),
+                c.remote_state,
+                c.need_items,
+                c.need_deletes,
+                c.need_bytes
+            ));
+        }
+    }
+    if mode != MemberMode::ReceiveOnly
         && db.global_bytes > 0
         && db.local_bytes * 100 < db.global_bytes
     {
         problems.push(format!(
-            "sendreceive local nearly empty ({}B of {}B), deletion risk",
+            "sending member nearly empty ({}B of {}B), deletion risk",
             db.local_bytes, db.global_bytes
         ));
     }
@@ -163,18 +201,32 @@ fn observe(
     })
 }
 
+fn short(device: &str) -> &str {
+    device.get(..7).unwrap_or(device)
+}
+
+fn sends(mode: MemberMode) -> bool {
+    mode != MemberMode::ReceiveOnly
+}
+
 async fn connect_all(
     client: &Client,
     members: &[ReplicationMember],
 ) -> Result<Vec<Node>, StorageError> {
     let endpoints = node::registered()?;
-    let mut nodes = Vec::with_capacity(members.len());
+    let mut nodes: Vec<Node> = Vec::with_capacity(members.len());
     for m in members {
-        nodes.push(
-            Node::connect(client, m, &endpoints)
-                .await
-                .map_err(StorageError::Transport)?,
-        );
+        let n = Node::connect(client, m, &endpoints)
+            .await
+            .map_err(StorageError::Transport)?;
+        if let Some(dup) = nodes.iter().find(|o| o.device_id == n.device_id) {
+            return Err(StorageError::Other(format!(
+                "members `{}` and `{}` resolve to the same syncthing device",
+                dup.member.label(),
+                m.label()
+            )));
+        }
+        nodes.push(n);
     }
     Ok(nodes)
 }
@@ -187,10 +239,19 @@ fn peers<'a>(nodes: &'a [Node], me: &Node) -> Vec<&'a str> {
         .collect()
 }
 
-fn restart(client: &Client, node: &Node, folder: &str) -> Result<(), String> {
-    let path = rest::folder_path(folder);
-    node.send(client, "PATCH", &path, &Paused { paused: true })?;
+fn restart(client: &Client, node: &Node, folder: &Folder, folder_type: &str) -> Result<(), String> {
+    let path = rest::folder_path(&folder.id);
+    node.send(
+        client,
+        "PATCH",
+        &path,
+        &FolderType {
+            folder_type,
+            paused: true,
+        },
+    )?;
     node.send(client, "PATCH", &path, &Paused { paused: false })
+        .map_err(|e| format!("{e}; folder '{}' left paused on {}", folder.id, node.name))
 }
 
 fn not_configured(node: &Node, folder: &str) -> String {
@@ -223,17 +284,37 @@ fn share_with_peers(client: &Client, node: &Node, peers: &[&Node]) -> Result<boo
     Ok(changed)
 }
 
-fn reconcile_node(
+fn staged_mode(
+    current: MemberMode,
+    want: MemberMode,
+    paused: bool,
+    shared_all: bool,
+) -> MemberMode {
+    if sends(want) && (paused || !shared_all || !sends(current)) {
+        MemberMode::ReceiveOnly
+    } else {
+        want
+    }
+}
+
+enum Grant {
+    Granted,
+    Held(String),
+}
+
+fn stage_node(
     client: &Client,
     node: &Node,
     folder: Folder,
     peers: &[&Node],
-    mode: &ReplicationMode,
-) -> Result<bool, String> {
+    want: MemberMode,
+) -> Result<(bool, Option<MemberMode>), String> {
+    let current = member_mode(&folder.folder_type)
+        .ok_or_else(|| format!("unknown folder type `{}`", folder.folder_type))?;
+    let shared_all = peers.iter().all(|p| folder.shared_with(&p.device_id));
+    let staged = staged_mode(current, want, folder.paused, shared_all);
     let mut changed = share_with_peers(client, node, peers)?;
-    let want = folder_type(mode.expected_mode(&node.member));
     let mut devices = folder.devices;
-    let before = devices.len();
     for peer in peers {
         if !devices.iter().any(|d| d.device_id == peer.device_id) {
             devices.push(FolderDevice {
@@ -242,24 +323,43 @@ fn reconcile_node(
             });
         }
     }
-    if folder.folder_type != want || devices.len() != before {
+    if current != staged || !shared_all || folder.paused {
         let share = FolderShare {
-            folder_type: want,
+            folder_type: folder_type(staged),
             devices: &devices,
+            paused: false,
         };
         node.send(client, "PATCH", &rest::folder_path(&folder.id), &share)?;
         changed = true;
     }
-    if folder.paused {
-        node.send(
-            client,
-            "PATCH",
-            &rest::folder_path(&folder.id),
-            &Paused { paused: false },
-        )?;
-        changed = true;
+    Ok((changed, (staged != want).then_some(want)))
+}
+
+fn grant(
+    client: &Client,
+    node: &Node,
+    folder: &str,
+    peers: &[&str],
+    want: MemberMode,
+) -> Result<Grant, String> {
+    let Some(reading) = Reading::take(client, node, folder, peers)? else {
+        return Ok(Grant::Held("folder disappeared".to_owned()));
+    };
+    let id = reading.folder.id.clone();
+    let observed = observe(node.member.clone(), reading, peers)?;
+    if !observed.problems.is_empty() {
+        return Ok(Grant::Held(observed.problems.join(", ")));
     }
-    Ok(changed)
+    node.send(
+        client,
+        "PATCH",
+        &rest::folder_path(&id),
+        &FolderType {
+            folder_type: folder_type(want),
+            paused: false,
+        },
+    )?;
+    Ok(Grant::Granted)
 }
 
 fn repair_node(
@@ -267,6 +367,7 @@ fn repair_node(
     node: &Node,
     folder: &Folder,
     action: RepairAction,
+    notes: &mut Vec<String>,
 ) -> Result<bool, String> {
     match action {
         RepairAction::Rescan => {
@@ -274,11 +375,19 @@ fn repair_node(
             Ok(true)
         }
         RepairAction::ClearErrors => {
+            let db: DbStatus = node.get(client, &rest::db_status_path(&folder.id))?;
+            if db.path_missing() {
+                notes.push(format!(
+                    "{}: folder path missing, left untouched; use recreate_path",
+                    node.name
+                ));
+                return Ok(false);
+            }
             let errors: FolderErrors = node.get(client, &rest::folder_errors_path(&folder.id))?;
             if errors.errors.unwrap_or_default().is_empty() {
                 return Ok(false);
             }
-            restart(client, node, &folder.id)?;
+            restart(client, node, folder, &folder.folder_type)?;
             Ok(true)
         }
         RepairAction::RecreatePath => {
@@ -286,7 +395,17 @@ fn repair_node(
             if !db.path_missing() {
                 return Ok(false);
             }
-            restart(client, node, &folder.id)?;
+            if folder.folder_type == rest::RECEIVE_ENCRYPTED {
+                restart(client, node, folder, rest::RECEIVE_ENCRYPTED)?;
+                return Ok(true);
+            }
+            restart(client, node, folder, folder_type(MemberMode::ReceiveOnly))?;
+            if folder.folder_type != folder_type(MemberMode::ReceiveOnly) {
+                notes.push(format!(
+                    "{}: path recreated receive_only (was {}); reconcile restores the declared mode once it is in sync",
+                    node.name, folder.folder_type
+                ));
+            }
             Ok(true)
         }
     }
@@ -306,9 +425,13 @@ impl ReplicationStatusProvider for SyncthingReplication {
         let client = Client::new();
         let endpoints = node::registered()?;
         let mut notes = Vec::new();
-        let mut nodes = Vec::with_capacity(members.len());
+        let mut nodes: Vec<Node> = Vec::with_capacity(members.len());
         for m in members {
             match Node::connect(&client, m, &endpoints).await {
+                Ok(n) if nodes.iter().any(|o| o.device_id == n.device_id) => notes.push(format!(
+                    "{}: resolves to the same syncthing device as another member",
+                    m.label()
+                )),
                 Ok(n) => nodes.push(n),
                 Err(e) => notes.push(e),
             }
@@ -319,9 +442,10 @@ impl ReplicationStatusProvider for SyncthingReplication {
         }
         let mut statuses = Vec::with_capacity(nodes.len());
         for n in &nodes {
-            let observed = Reading::take(&client, n, folder).and_then(|reading| {
+            let peers = peers(&nodes, n);
+            let observed = Reading::take(&client, n, folder, &peers).and_then(|reading| {
                 reading
-                    .map(|r| observe(n.member.clone(), r, &peers(&nodes, n)))
+                    .map(|r| observe(n.member.clone(), r, &peers))
                     .transpose()
             });
             match observed {
@@ -363,21 +487,66 @@ impl ReplicationStatusProvider for SyncthingReplication {
         let nodes = connect_all(&client, members).await?;
         let mut changed = Vec::new();
         let mut notes = Vec::new();
+        let mut failures = Vec::new();
+        let mut owed = Vec::new();
         for n in &nodes {
             let peers: Vec<&Node> = nodes
                 .iter()
                 .filter(|p| p.device_id != n.device_id)
                 .collect();
-            let Some(f) = n.folder(&client, folder).map_err(StorageError::Transport)? else {
+            let f = match n.folder(&client, folder) {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    notes.push(format!(
+                        "{}; add it there with its local path",
+                        not_configured(n, folder)
+                    ));
+                    continue;
+                }
+                Err(e) => {
+                    failures.push(format!("{}: {e}", n.name));
+                    continue;
+                }
+            };
+            if f.folder_type == rest::RECEIVE_ENCRYPTED {
                 notes.push(format!(
-                    "{}; add it there with its local path",
-                    not_configured(n, folder)
+                    "{}: folder is receive-encrypted (untrusted), left untouched",
+                    n.name
                 ));
                 continue;
-            };
-            if reconcile_node(&client, n, f, &peers, mode).map_err(StorageError::Transport)? {
-                changed.push(n.name.clone());
             }
+            match stage_node(&client, n, f, &peers, mode.expected_mode(&n.member)) {
+                Ok((did, want)) => {
+                    if did {
+                        changed.push(n.name.clone());
+                    }
+                    if let Some(want) = want {
+                        owed.push((n, want));
+                    }
+                }
+                Err(e) => failures.push(format!("{}: {e}", n.name)),
+            }
+        }
+        for (n, want) in owed {
+            match grant(&client, n, folder, &peers(&nodes, n), want) {
+                Ok(Grant::Granted) => {
+                    if !changed.contains(&n.name) {
+                        changed.push(n.name.clone());
+                    }
+                }
+                Ok(Grant::Held(why)) => notes.push(format!(
+                    "{}: held receive_only, {:?} granted once in sync ({why}); re-run reconcile",
+                    n.name, want
+                )),
+                Err(e) => failures.push(format!("{}: {e}", n.name)),
+            }
+        }
+        if !failures.is_empty() {
+            return Err(StorageError::Transport(format!(
+                "reconcile failed on {}; changed [{}]; every member is left receive_only or in its prior mode",
+                failures.join("; "),
+                changed.join(", ")
+            )));
         }
         Ok(self.change(changed, &notes))
     }
@@ -392,14 +561,31 @@ impl ReplicationStatusProvider for SyncthingReplication {
         let nodes = connect_all(&client, members).await?;
         let mut changed = Vec::new();
         let mut notes = Vec::new();
+        let mut failures = Vec::new();
         for n in &nodes {
-            let Some(f) = n.folder(&client, folder).map_err(StorageError::Transport)? else {
-                notes.push(not_configured(n, folder));
-                continue;
+            let f = match n.folder(&client, folder) {
+                Ok(Some(f)) => f,
+                Ok(None) => {
+                    notes.push(not_configured(n, folder));
+                    continue;
+                }
+                Err(e) => {
+                    failures.push(format!("{}: {e}", n.name));
+                    continue;
+                }
             };
-            if repair_node(&client, n, &f, action).map_err(StorageError::Transport)? {
-                changed.push(n.name.clone());
+            match repair_node(&client, n, &f, action, &mut notes) {
+                Ok(true) => changed.push(n.name.clone()),
+                Ok(false) => {}
+                Err(e) => failures.push(format!("{}: {e}", n.name)),
             }
+        }
+        if !failures.is_empty() {
+            return Err(StorageError::Transport(format!(
+                "repair failed on {}; changed [{}]",
+                failures.join("; "),
+                changed.join(", ")
+            )));
         }
         Ok(self.change(changed, &notes))
     }
@@ -421,7 +607,12 @@ mod tests {
             db: from_str(db).unwrap(),
             errors: from_str(errors).unwrap(),
             connections: from_str(include_str!("../fixtures/system_connections.json")).unwrap(),
+            completions: vec![(NODE_B.to_owned(), complete())],
         }
+    }
+
+    fn complete() -> Completion {
+        from_str(r#"{"remoteState":"valid","needBytes":0,"needItems":0,"needDeletes":0}"#).unwrap()
     }
 
     fn member(name: &str) -> ReplicationMember {
@@ -467,7 +658,7 @@ mod tests {
                 },
             ]
         );
-        assert!(o.problems.iter().any(|p| p == "2 pull error(s)"));
+        assert!(o.problems.iter().any(|p| p == "66 pull error(s)"));
     }
 
     #[test]
@@ -541,13 +732,124 @@ mod tests {
         let body = plugin_toolkit::serde_json::to_string(&FolderShare {
             folder_type: "sendonly",
             devices: &devices,
+            paused: false,
         })
         .unwrap();
         assert_eq!(
             body,
             format!(
-                r#"{{"type":"sendonly","devices":[{{"deviceID":"{NODE_B}","introducedBy":"","encryptionPassword":"pw"}}]}}"#
+                r#"{{"type":"sendonly","devices":[{{"deviceID":"{NODE_B}","introducedBy":"","encryptionPassword":"pw"}}],"paused":false}}"#
             )
         );
+    }
+
+    const IDLE: &str = r#"{"state":"idle","localBytes":10,"globalBytes":10}"#;
+    const NO_ERRORS: &str = r#"{"folder":"downloads","errors":[]}"#;
+
+    #[test]
+    fn pending_deletions_alone_are_unhealthy() {
+        let o = observe(
+            member("node-a"),
+            reading(
+                "downloads",
+                r#"{"state":"idle","needDeletes":3,"localBytes":10,"globalBytes":10}"#,
+                NO_ERRORS,
+            ),
+            &[NODE_B],
+        )
+        .unwrap();
+        assert!(
+            o.problems.iter().any(|p| p.contains("3 deletion(s)")),
+            "{:?}",
+            o.problems
+        );
+    }
+
+    #[test]
+    fn pending_items_read_from_need_total_items() {
+        let o = observe(
+            member("node-a"),
+            reading(
+                "downloads",
+                r#"{"state":"idle","needTotalItems":2,"localBytes":10,"globalBytes":10}"#,
+                NO_ERRORS,
+            ),
+            &[NODE_B],
+        )
+        .unwrap();
+        assert!(!o.problems.is_empty());
+    }
+
+    #[test]
+    fn receive_only_local_changes_are_unhealthy() {
+        let o = observe(
+            member("node-a"),
+            reading(
+                "downloads",
+                r#"{"state":"idle","receiveOnlyTotalItems":4,"localBytes":10,"globalBytes":10}"#,
+                NO_ERRORS,
+            ),
+            &[NODE_B],
+        )
+        .unwrap();
+        assert!(o.problems.iter().any(|p| p.contains("receive_only")));
+    }
+
+    #[test]
+    fn incomplete_peer_is_unhealthy() {
+        let mut r = reading("downloads", IDLE, NO_ERRORS);
+        r.completions = vec![(
+            NODE_B.to_owned(),
+            from_str(r#"{"remoteState":"valid","needBytes":0,"needItems":0,"needDeletes":5}"#)
+                .unwrap(),
+        )];
+        let o = observe(member("node-a"), r, &[NODE_B]).unwrap();
+        assert!(o.problems.iter().any(|p| p.starts_with("peer BBBBBBB")));
+        let mut r = reading("downloads", IDLE, NO_ERRORS);
+        r.completions = vec![(
+            NODE_B.to_owned(),
+            from_str(r#"{"remoteState":"unknown"}"#).unwrap(),
+        )];
+        assert!(!observe(member("node-a"), r, &[NODE_B])
+            .unwrap()
+            .problems
+            .is_empty());
+    }
+
+    #[test]
+    fn granting_send_is_always_staged_receive_only() {
+        use MemberMode::{ReceiveOnly, SendOnly, SendReceive};
+        assert_eq!(
+            staged_mode(ReceiveOnly, SendReceive, false, true),
+            ReceiveOnly
+        );
+        assert_eq!(staged_mode(ReceiveOnly, SendOnly, false, true), ReceiveOnly);
+        assert_eq!(
+            staged_mode(SendReceive, SendReceive, true, true),
+            ReceiveOnly
+        );
+        assert_eq!(
+            staged_mode(SendReceive, SendReceive, false, false),
+            ReceiveOnly
+        );
+        assert_eq!(
+            staged_mode(SendReceive, SendReceive, false, true),
+            SendReceive
+        );
+        assert_eq!(staged_mode(SendOnly, SendReceive, false, true), SendReceive);
+        assert_eq!(
+            staged_mode(SendReceive, ReceiveOnly, true, false),
+            ReceiveOnly
+        );
+    }
+
+    #[test]
+    fn restart_body_sets_type_and_pause_together() {
+        let body = plugin_toolkit::serde_json::to_string(&FolderType {
+            folder_type: "receiveonly",
+            paused: true,
+        })
+        .unwrap();
+        assert_eq!(body, r#"{"type":"receiveonly","paused":true}"#);
     }
 }

@@ -18,16 +18,26 @@ hosts. Each endpoint's routes give the REST URL and its `apikey` secret
       `mode`, `connected` and `shared` against every other member's device,
       `state` (`path_missing` when Syncthing reports `folder path missing`),
       `state_since_ms` from `stateChanged`, and each pull error with its path.
-      `healthy` also needs `needBytes == 0`, an unpaused folder and no
-      empty-`sendreceive` deletion risk (`docs/diagnostics.md`). A member that
-      cannot be reached or lacks the folder is left out and named in `detail`.
-- [x] `reconcile(folder, members, mode)` — sets each member's folder type from
-      the mode, adds every member's device (unpausing paused ones), shares the
-      folder with every member and unpauses it. A member without the folder is
-      named in `detail`; the folder path is local to each member.
+      `healthy` also needs nothing pending (`needBytes`, `needTotalItems`,
+      `needDeletes` all 0), no receive-only local changes, every peer complete
+      in `/rest/db/completion`, an unpaused folder and no empty-sender deletion
+      risk (`docs/diagnostics.md`). A member that cannot be reached or lacks the
+      folder is left out and named in `detail`. Two members that resolve to one
+      device fail.
+- [x] `reconcile(folder, members, mode)` — adds every member's device
+      (unpausing paused ones), shares the folder with every member, unpauses it
+      and sets each member's folder type from the mode. A member that must start
+      sending (promoted from `receiveonly`, paused, or not yet shared with every
+      member) is first set `receiveonly`; it is promoted only when its status has
+      no problems, so a stale or emptied folder pulls instead of propagating
+      deletions. Until then `detail` says it is held and reconcile is re-run.
+      `receiveencrypted` folders are never changed. A failure on one member does
+      not stop the others; the call then errors naming what changed.
 - [x] `repair(folder, members, action)` — `rescan` scans the folder on every
-      member; `clear_errors` and `recreate_path` restart the folder on members
-      with pull errors or a missing path.
+      member; `clear_errors` restarts the folder on members with pull errors and
+      a present path; `recreate_path` restarts a path-missing folder as
+      `receiveonly` so the new empty folder only pulls, and reconcile restores
+      the declared mode once it is in sync.
 
 ## Shares (`StorageBackend::list_shares`)
 - [x] One `folder` share per folder id across every registered endpoint:
