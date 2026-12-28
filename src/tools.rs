@@ -36,8 +36,7 @@ pub struct IgnoresCheckPbsArgs {
     pub folder: String,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct IgnoresCheckPbs {
     pub folder: String,
     #[orca(description = "Ignore lines as Syncthing reports them, `#include`s expanded.")]
@@ -138,8 +137,7 @@ pub struct IgnorePermsSyncArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct IgnorePermsSync {
     pub folder: String,
     pub path: String,
@@ -296,8 +294,7 @@ fn default_scan_stall_secs() -> i64 {
     3600
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct FolderHealth {
     pub folder: String,
     pub label: String,
@@ -309,8 +306,7 @@ pub struct FolderHealth {
     pub problems: Vec<String>,
 }
 
-#[orca_struct]
-#[derive(PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct FoldersHealth {
     pub endpoint: String,
     pub ok: bool,
