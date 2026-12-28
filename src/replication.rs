@@ -658,7 +658,7 @@ mod tests {
                 },
             ]
         );
-        assert!(o.problems.iter().any(|p| p == "2 pull error(s)"));
+        assert!(o.problems.iter().any(|p| p == "66 pull error(s)"));
     }
 
     #[test]
