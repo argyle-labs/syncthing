@@ -31,7 +31,7 @@ use plugin_toolkit::prelude::*;
 
 #[orca_struct]
 #[orca(description = "A required path that the ignore patterns exclude.")]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub struct Violation {
     pub path: String,
     pub pattern: String,
