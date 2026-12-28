@@ -18,9 +18,13 @@ use plugin_toolkit::service::{
 
 pub mod api;
 pub mod ignores;
+pub mod node;
 pub mod replication;
+pub mod rest;
+pub mod storage;
 pub mod tools;
 pub use replication::SyncthingReplication;
+pub use storage::SyncthingStorage;
 
 // The service + replication backends are registered as typed facets on the
 // `Plugin` builder in `main.rs`; the builder emits the `backends()` payload and

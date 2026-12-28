@@ -1,0 +1,5 @@
+[
+  {"id":"cxeas-5pc4g","label":"backups","type":"sendreceive","path":"/backups","paused":false,"ignorePerms":false,"devices":[{"deviceID":"AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA","introducedBy":"","encryptionPassword":""},{"deviceID":"BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB","introducedBy":"","encryptionPassword":""}]},
+  {"id":"downloads","label":"downloads","type":"sendreceive","path":"/mnt/user/downloads","paused":false,"ignorePerms":false,"devices":[{"deviceID":"AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA","introducedBy":"","encryptionPassword":""},{"deviceID":"BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB","introducedBy":"","encryptionPassword":""}]},
+  {"id":"isos","label":"isos","type":"receiveonly","path":"/isos","paused":false,"ignorePerms":false,"devices":[{"deviceID":"AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA","introducedBy":"","encryptionPassword":""}]}
+]

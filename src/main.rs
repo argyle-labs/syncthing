@@ -9,7 +9,7 @@
 plugin_toolkit::instrument::bootstrap!();
 
 use plugin_toolkit::plugin::Plugin;
-use syncthing::{SyncthingBackend, SyncthingReplication};
+use syncthing::{SyncthingBackend, SyncthingReplication, SyncthingStorage};
 
 #[allow(unused_imports)]
 use syncthing::tools as _;
@@ -18,6 +18,7 @@ fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("syncthing")
         .service(SyncthingBackend::new("syncthing"))
         .replication(SyncthingReplication::new("syncthing"))
+        .storage(SyncthingStorage::new("syncthing"))
         .tools(["syncthing."])
         .serve()
 }

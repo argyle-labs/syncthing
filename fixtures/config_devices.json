@@ -1,0 +1,4 @@
+[
+  {"deviceID":"AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA-AAAAAAA","name":"node-a","addresses":["dynamic"],"paused":false},
+  {"deviceID":"BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB-BBBBBBB","name":"node-b","addresses":["tcp://192.0.2.11:22000","dynamic"],"paused":false}
+]

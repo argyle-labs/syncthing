@@ -1,0 +1,1 @@
+{"folder":"cxeas-5pc4g","errors":[{"path":"appdata/node-b/syncthing.tar.gz","error":"syncing: no connected device has the required version of this file"},{"path":"flash-config/boot.tar.gz","error":"syncing: finishing: opening temp file: permission denied"}],"page":1,"perPage":100}

@@ -174,8 +174,32 @@ pub fn send_json<B: serde::Serialize>(
         .header("X-API-Key", key)
         .json(body)
         .map_err(|e| format!("encode {method} {endpoint}{path}: {e}"))?;
+    send(client, method, endpoint, path, &req)
+}
+
+pub fn post(
+    client: &Client,
+    endpoint: &str,
+    base: &str,
+    key: &str,
+    path: &str,
+) -> Result<(), String> {
+    let url = format!("{base}{path}");
+    let req = Request::new("POST", &url)
+        .timeout_ms(TIMEOUT_MS)
+        .header("X-API-Key", key);
+    send(client, "POST", endpoint, path, &req)
+}
+
+fn send(
+    client: &Client,
+    method: &str,
+    endpoint: &str,
+    path: &str,
+    req: &Request,
+) -> Result<(), String> {
     let resp = client
-        .send(&req)
+        .send(req)
         .map_err(|e| transport_error(method, endpoint, path, e))?;
     if !resp.is_success() {
         return Err(format!("{endpoint}{path}: HTTP {}", resp.status));
