@@ -16,7 +16,6 @@ use syncthing::tools as _;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("syncthing")
-        .version(env!("CARGO_PKG_VERSION"))
         .service(SyncthingBackend::new("syncthing"))
         .replication(SyncthingReplication::new("syncthing"))
         .tools(["syncthing."])
