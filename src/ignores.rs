@@ -29,9 +29,8 @@ pub const PBS_REQUIRED: &[&str] = &[
 
 use plugin_toolkit::prelude::*;
 
-#[orca_struct]
+#[orca_struct(eq)]
 #[orca(description = "A required path that the ignore patterns exclude.")]
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Violation {
     pub path: String,
     pub pattern: String,

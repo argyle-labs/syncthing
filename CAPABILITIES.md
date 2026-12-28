@@ -1,26 +1,40 @@
-# syncthing — ServiceBackend + ReplicationStatusProvider contract
+# syncthing — ServiceBackend + ReplicationStatusProvider + StorageBackend contract
 
 Pure-Rust plugin (**no bash/compose/provision scripts**) driven by the generic
 `service.*` surface — no per-plugin tools. Runtimes: **docker,podman,lxc,vm**.
-One `[[bin]]` advertises **two** domain backends: the `ServiceBackend` (deploy/
-status of a syncthing instance) and a `replication` **ReplicationStatusProvider**
-(the observed sync-health the mount-converge failover gate consults).
+One `[[bin]]` advertises three domain backends: the `ServiceBackend` (deploy/
+status of a syncthing instance), the `replication` **ReplicationStatusProvider**
+and a `storage` **StorageBackend** with `list`. See orca `docs/storage-seam.md`.
 
-## Replication status (the `replication` domain) — monitor slice
-- [x] `status(folder, members)` — reads each member's Syncthing REST API and
-      returns a typed `ReplicationStatus{healthy,detail}`. `healthy` is the **min
-      over members and folder state** (present, not paused, peer connected,
-      `needBytes==0`, no errors, not an empty-`sendreceive` deletion risk) per
-      `docs/diagnostics.md`. Members are registered `syncthing` endpoint names;
-      each endpoint's routes give the REST URL and its `apikey` secret
-      (`syncthing.<endpoint>.apikey`, set by `syncthing.create --apikey`) the key.
-- [ ] `configure` — native folder/device **provisioning** from orca (next slice;
-      Syncthing ships no OpenAPI/GraphQL spec, so codegen has nothing to consume —
-      a vendored spec would be authored here if/when this surface grows).
+## Members
 
-Wired to failover: attach a `storage.replication` relationship (provider
-`syncthing`, folder id, node-a/node-b routes) to a share; the gate then holds any
-route swap until this provider confirms the folder is in sync across members.
+A member resolves to a registered `syncthing` endpoint by its endpoint id or
+name first, then by matching its `route` against the endpoints' enabled route
+hosts. Each endpoint's routes give the REST URL and its `apikey` secret
+(`syncthing.<endpoint>.apikey`, set by `syncthing.create --apikey`) the key.
+
+## Replication (`ReplicationStatusProvider`)
+- [x] `status(folder, members)` — one `MemberStatus` per member: folder type as
+      `mode`, `connected` and `shared` against every other member's device,
+      `state` (`path_missing` when Syncthing reports `folder path missing`),
+      `state_since_ms` from `stateChanged`, and each pull error with its path.
+      `healthy` also needs `needBytes == 0`, an unpaused folder and no
+      empty-`sendreceive` deletion risk (`docs/diagnostics.md`). A member that
+      cannot be reached or lacks the folder is left out and named in `detail`.
+- [x] `reconcile(folder, members, mode)` — sets each member's folder type from
+      the mode, adds every member's device (unpausing paused ones), shares the
+      folder with every member and unpauses it. A member without the folder is
+      named in `detail`; the folder path is local to each member.
+- [x] `repair(folder, members, action)` — `rescan` scans the folder on every
+      member; `clear_errors` and `recreate_path` restart the folder on members
+      with pull errors or a missing path.
+
+## Shares (`StorageBackend::list_shares`)
+- [x] One `folder` share per folder id across every registered endpoint:
+      `members` are the device names it is shared with, `path` is set when every
+      holder uses the same path, `access` is `read_write` / `read_only` when
+      every holder is `sendreceive` / `receiveonly`, `health` is `degraded` when
+      a holder is not idle and clean and `unknown` when an endpoint did not answer.
 
 ## Transport security
 

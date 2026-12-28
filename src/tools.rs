@@ -14,6 +14,7 @@ use plugin_toolkit::prelude::*;
 
 use crate::api;
 use crate::ignores::{self, Violation};
+use crate::rest::{self, DbStatus, Folder, FolderErrors};
 
 #[endpoint_resource(plugin = "syncthing")]
 pub struct SyncthingEndpoint {
@@ -36,8 +37,7 @@ pub struct IgnoresCheckPbsArgs {
     pub folder: String,
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct IgnoresCheckPbs {
     pub folder: String,
     #[orca(description = "Ignore lines as Syncthing reports them, `#include`s expanded.")]
@@ -57,20 +57,8 @@ struct Ignores {
     expanded: Option<Vec<String>>,
 }
 
-/// Unreserved characters pass; everything else is percent-encoded.
-fn encode(s: &str) -> String {
-    s.bytes()
-        .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                (b as char).to_string()
-            }
-            b => format!("%{b:02X}"),
-        })
-        .collect()
-}
-
 fn ignores_path(folder: &str) -> String {
-    format!("/rest/db/ignores?folder={}", encode(folder))
+    format!("/rest/db/ignores?folder={}", rest::encode(folder))
 }
 
 fn evaluate(folder: &str, ig: Ignores) -> IgnoresCheckPbs {
@@ -138,8 +126,7 @@ pub struct IgnorePermsSyncArgs {
     pub dry_run: bool,
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct IgnorePermsSync {
     pub folder: String,
     pub path: String,
@@ -152,31 +139,6 @@ pub struct IgnorePermsSync {
     )]
     pub changed: bool,
     pub dry_run: bool,
-}
-
-/// `/rest/config/folders/{id}`, the fields read here.
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FolderConfig {
-    #[serde(default)]
-    path: String,
-    #[serde(default)]
-    ignore_perms: bool,
-}
-
-/// `/rest/folder/errors`.
-#[derive(Debug, serde::Deserialize)]
-struct FolderErrors {
-    #[serde(default)]
-    errors: Option<Vec<FolderError>>,
-}
-
-#[derive(Debug, serde::Deserialize)]
-struct FolderError {
-    #[serde(default)]
-    path: String,
-    #[serde(default)]
-    error: String,
 }
 
 /// Errors from Syncthing applying file modes on a filesystem that refuses
@@ -194,10 +156,6 @@ fn chmod_errors(errs: FolderErrors) -> Vec<String> {
         .collect()
 }
 
-fn folder_config_path(folder: &str) -> String {
-    format!("/rest/config/folders/{}", encode(folder))
-}
-
 pub fn ignore_perms_sync(
     endpoint: &str,
     base: &str,
@@ -206,12 +164,12 @@ pub fn ignore_perms_sync(
     dry_run: bool,
 ) -> Result<IgnorePermsSync> {
     let client = Client::new();
-    let cfg: FolderConfig = api::get_json(
+    let cfg: Folder = api::get_json(
         &client,
         endpoint,
         base,
         Some(key),
-        &folder_config_path(folder),
+        &rest::folder_path(folder),
     )
     .map_err(|e| anyhow!(e))?;
     let errs: FolderErrors = api::get_json(
@@ -219,7 +177,7 @@ pub fn ignore_perms_sync(
         endpoint,
         base,
         Some(key),
-        &format!("/rest/folder/errors?folder={}", encode(folder)),
+        &rest::folder_errors_path(folder),
     )
     .map_err(|e| anyhow!(e))?;
     let changed = !dry_run && !cfg.ignore_perms;
@@ -230,16 +188,16 @@ pub fn ignore_perms_sync(
             endpoint,
             base,
             key,
-            &folder_config_path(folder),
+            &rest::folder_path(folder),
             &plugin_toolkit::serde_json::json!({ "ignorePerms": true }),
         )
         .map_err(|e| anyhow!(e))?;
-        let after: FolderConfig = api::get_json(
+        let after: Folder = api::get_json(
             &client,
             endpoint,
             base,
             Some(key),
-            &folder_config_path(folder),
+            &rest::folder_path(folder),
         )
         .map_err(|e| anyhow!(e))?;
         if !after.ignore_perms {
@@ -296,8 +254,7 @@ fn default_scan_stall_secs() -> i64 {
     3600
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct FolderHealth {
     pub folder: String,
     pub label: String,
@@ -309,41 +266,16 @@ pub struct FolderHealth {
     pub problems: Vec<String>,
 }
 
-#[orca_struct]
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[orca_struct(eq)]
 pub struct FoldersHealth {
     pub endpoint: String,
     pub ok: bool,
     pub folders: Vec<FolderHealth>,
 }
 
-#[derive(Debug, serde::Deserialize)]
-struct FolderRef {
-    id: String,
-    #[serde(default)]
-    label: String,
-    #[serde(default)]
-    paused: bool,
-}
-
-#[derive(Debug, serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct DbStatus {
-    #[serde(default)]
-    state: String,
-    #[serde(default)]
-    state_changed: Option<String>,
-    #[serde(default)]
-    error: Option<String>,
-    #[serde(default)]
-    errors: i64,
-    #[serde(default)]
-    pull_errors: i64,
-}
-
 const SCAN_STATES: [&str; 2] = ["scanning", "scan-waiting"];
 
-fn assess_folder(f: &FolderRef, st: DbStatus, now: i64, scan_stall_secs: i64) -> FolderHealth {
+fn assess_folder(f: &Folder, st: DbStatus, now: i64, scan_stall_secs: i64) -> FolderHealth {
     let state_age_secs = st
         .state_changed
         .as_deref()
@@ -388,7 +320,7 @@ pub fn folders_health(
     scan_stall_secs: i64,
 ) -> Result<FoldersHealth> {
     let client = Client::new();
-    let folders: Vec<FolderRef> =
+    let folders: Vec<Folder> =
         api::get_json(&client, endpoint, base, Some(key), "/rest/config/folders")
             .map_err(|e| anyhow!(e))?;
     let now = plugin_toolkit::time::now().unix_seconds();
@@ -399,7 +331,7 @@ pub fn folders_health(
             endpoint,
             base,
             Some(key),
-            &format!("/rest/db/status?folder={}", encode(&f.id)),
+            &rest::db_status_path(&f.id),
         )
         .map_err(|e| anyhow!(e))?;
         out.push(assess_folder(f, st, now, scan_stall_secs));
@@ -495,14 +427,14 @@ mod tests {
     #[test]
     fn folder_config_path_is_encoded() {
         assert_eq!(
-            folder_config_path("pbs store"),
+            rest::folder_path("pbs store"),
             "/rest/config/folders/pbs%20store"
         );
     }
 
     #[test]
     fn folder_config_reads_ignore_perms() {
-        let c: FolderConfig = plugin_toolkit::serde_json::from_str(
+        let c: Folder = plugin_toolkit::serde_json::from_str(
             r#"{"id":"x","path":"/backups","ignorePerms":true,"type":"sendreceive"}"#,
         )
         .unwrap();
@@ -516,10 +448,10 @@ mod tests {
 
     #[test]
     fn folder_health_flags_error_and_stalled_scan() {
-        let f = FolderRef {
+        let f = Folder {
             id: "pbs".into(),
             label: "PBS".into(),
-            paused: false,
+            ..Folder::default()
         };
         let now = plugin_toolkit::time::Timestamp::parse_rfc3339("2026-10-20T12:00:00Z")
             .unwrap()
