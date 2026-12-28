@@ -29,6 +29,14 @@ pub fn folder_errors_path(folder: &str) -> String {
     format!("/rest/folder/errors?folder={}", encode(folder))
 }
 
+pub fn completion_path(folder: &str, device: &str) -> String {
+    format!(
+        "/rest/db/completion?folder={}&device={}",
+        encode(folder),
+        encode(device)
+    )
+}
+
 pub fn scan_path(folder: &str) -> String {
     format!("/rest/db/scan?folder={}", encode(folder))
 }
@@ -37,6 +45,7 @@ pub const FOLDERS: &str = "/rest/config/folders";
 pub const DEVICES: &str = "/rest/config/devices";
 pub const CONNECTIONS: &str = "/rest/system/connections";
 pub const SYSTEM_STATUS: &str = "/rest/system/status";
+pub const RECEIVE_ENCRYPTED: &str = "receiveencrypted";
 pub const PATH_MISSING: &str = "folder path missing";
 
 #[derive(Debug, Default, Deserialize)]
@@ -109,6 +118,36 @@ pub struct FolderShare<'a> {
     #[serde(rename = "type")]
     pub folder_type: &'a str,
     pub devices: &'a [FolderDevice],
+    pub paused: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct FolderType<'a> {
+    #[serde(rename = "type")]
+    pub folder_type: &'a str,
+    pub paused: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Completion {
+    #[serde(default)]
+    pub remote_state: String,
+    #[serde(default)]
+    pub need_bytes: i64,
+    #[serde(default)]
+    pub need_items: i64,
+    #[serde(default)]
+    pub need_deletes: i64,
+}
+
+impl Completion {
+    pub fn complete(&self) -> bool {
+        self.remote_state == "valid"
+            && self.need_bytes == 0
+            && self.need_items == 0
+            && self.need_deletes == 0
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -127,7 +166,11 @@ pub struct DbStatus {
     #[serde(default)]
     pub need_bytes: i64,
     #[serde(default)]
-    pub need_items: i64,
+    pub need_total_items: i64,
+    #[serde(default)]
+    pub need_deletes: i64,
+    #[serde(default)]
+    pub receive_only_total_items: i64,
     #[serde(default)]
     pub local_bytes: i64,
     #[serde(default)]
@@ -146,8 +189,14 @@ impl DbStatus {
             && self.error.as_deref().is_none_or(str::is_empty)
             && self.errors == 0
             && self.pull_errors == 0
-            && self.need_bytes == 0
-            && self.need_items == 0
+            && self.in_sync()
+    }
+
+    pub fn in_sync(&self) -> bool {
+        self.need_bytes == 0
+            && self.need_total_items == 0
+            && self.need_deletes == 0
+            && self.receive_only_total_items == 0
     }
 }
 
