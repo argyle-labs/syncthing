@@ -15,7 +15,7 @@ use syncthing::{SyncthingBackend, SyncthingReplication, SyncthingStorage};
 use syncthing::tools as _;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
-    Plugin::named("syncthing")
+    Plugin::named("syncthing", plugin_toolkit::plugin_version!())
         .service(SyncthingBackend::new("syncthing"))
         .replication(SyncthingReplication::new("syncthing"))
         .storage(SyncthingStorage::new("syncthing"))
