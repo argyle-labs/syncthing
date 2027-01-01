@@ -1,6 +1,6 @@
 [package]
 name = "syncthing"
-version = "0.0.0"
+version = "0.0.11"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
 edition = "2021"
 description = "Syncthing file synchronization — orca service-backend"
@@ -17,15 +17,12 @@ crate-type = ["rlib"]
 name = "syncthing"
 path = "src/main.rs"
 
-# syncthing is a BACKEND-ONLY orca plugin: zero #[orca_tool]s. It registers a
-# ServiceBackend over the orca socket and reaches the whole orca system
-# through plugin-toolkit alone.
 [dependencies]
-plugin-toolkit = { version = ">=0.2.15", registry = "gitea", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
+plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "feat/core-complete", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
-plugin-toolkit = { version = ">=0.2.15", registry = "gitea", package = "orca-plugin-toolkit", default-features = false, features = ["tools", "db", "delegated-http"] }
 tokio    = { version = "1", features = ["macros", "rt-multi-thread"] }
 tempfile = "3"
 

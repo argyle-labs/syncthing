@@ -1,37 +1,22 @@
-//! syncthing service backend — Syncthing file synchronization.
-//!
-//! Implements `ServiceBackend` so the generic `service.*` tools
-//! (deploy/backup/restore/configure/status/connect/sync) drive syncthing. No
-//! `#[orca_tool]`s — the only orca dep is `plugin-toolkit`. Modeled on the
-//! nfs StorageBackend. See orca/docs/PLUGIN-PROGRAM.md.
-//!
-//! The plugin also registers a [`SyncthingReplication`] over the `replication`
-//! domain: the *observed* health side of an orca `storage.replication`
-//! relationship that the mount-converge failover gate consults. Both backends
-//! are advertised from one `[[bin]]` — registered as typed facets in `main.rs`.
-#![allow(clippy::disallowed_types)]
 
 use plugin_toolkit::client::Client;
+use plugin_toolkit::prelude::orca;
 use plugin_toolkit::service::{
     BoxFuture, Routes, Runtime, ServiceBackend, ServiceError, ServiceStatus,
 };
 
 pub mod api;
+pub mod diagnostics;
 pub mod ignores;
+pub mod instance;
 pub mod node;
 pub mod replication;
 pub mod rest;
 pub mod storage;
-pub mod tools;
+pub use diagnostics::SyncthingDiagnostics;
 pub use replication::SyncthingReplication;
 pub use storage::SyncthingStorage;
 
-// The service + replication backends are registered as typed facets on the
-// `Plugin` builder in `main.rs`; the builder emits the `backends()` payload and
-// the wire dispatch for both. This crate hand-writes no op-string routing.
-
-/// syncthing backend. Holds only the provider name; per-instance endpoint/creds
-/// come from the instance id and `Routes` the generic `service.*` tools hand each op.
 #[derive(Debug, Clone)]
 pub struct SyncthingBackend {
     provider: &'static str,
@@ -43,14 +28,12 @@ impl SyncthingBackend {
     }
 }
 
+#[orca::seam]
 impl ServiceBackend for SyncthingBackend {
     fn provider(&self) -> &str {
         self.provider
     }
 
-    /// Runtimes syncthing can be placed on. `service.deploy` hands the
-    /// `workload_spec` to a matching deploy target — this backend never
-    /// drives pct/docker itself (that mechanic lives in the deploy-target domain).
     fn runtimes(&self) -> Vec<Runtime> {
         vec![Runtime::Docker, Runtime::Podman, Runtime::Lxc, Runtime::Vm]
     }
@@ -59,25 +42,10 @@ impl ServiceBackend for SyncthingBackend {
         8384
     }
 
-    /// In-workload paths holding config/data. This is ALL syncthing declares for
-    /// backup — the generic pluggable backup (tar for containers/LXC, PBS for
-    /// Proxmox guests when available) snapshots these. No backup/restore code
-    /// here; those are inherited from ServiceBackend's defaults.
     fn data_paths(&self) -> Vec<String> {
         vec!["/config".to_string()]
     }
 
-    /// Liveness + version for one instance.
-    ///
-    /// Liveness probes `/rest/noauth/health` at the instance's
-    /// [`Routes::primary_url`]; that call carries no API key. The version call
-    /// is authenticated, so it goes only to the base resolved from the
-    /// registered `syncthing` endpoint row via [`api::resolve`] — the key never
-    /// travels to a service route. Without a resolvable endpoint the version is
-    /// skipped and the reason lands in `detail`; health is unaffected.
-    ///
-    /// An instance with no URL-addressable route is an unknown, not a false
-    /// negative, so it is reported as an error rather than as "unhealthy".
     fn status<'a>(
         &'a self,
         instance: &'a str,
@@ -130,16 +98,12 @@ fn probe(
     })
 }
 
-// ── Syncthing REST response shapes (only the fields `status` reads) ───────────
-
-/// `/rest/noauth/health` — `{"status":"OK"}`. Unauthenticated by design.
 #[derive(Debug, serde::Deserialize)]
 struct SyncthingHealth {
     #[serde(default)]
     status: String,
 }
 
-/// `/rest/system/version` — requires the API key.
 #[derive(Debug, serde::Deserialize)]
 struct Version {
     #[serde(default)]

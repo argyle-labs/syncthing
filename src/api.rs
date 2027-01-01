@@ -1,50 +1,28 @@
-//! Shared Syncthing REST access — credential resolution and JSON GET.
-//!
-//! Both facets this crate registers talk to the same REST API: the
-//! [`crate::replication`] provider (per-member folder health) and the
-//! [`crate::SyncthingBackend`] service `status` probe. The credential
-//! convention and the request shape are identical, so they live here once
-//! rather than being duplicated per facet.
-//!
-//! Errors surface as a plain `String`. Each caller maps that into its own
-//! domain error (`StorageError` / `ServiceError`) — this module stays free of
-//! either domain so neither facet drags in the other's types.
 
 use plugin_toolkit::client::{Client, Request};
 use plugin_toolkit::route;
 use plugin_toolkit::secrets;
 
-use crate::tools::endpoint_db;
+use crate::instance;
 
-/// Provider name — the string a relationship's `provider` field carries, and
-/// the scope every secret below is keyed under.
-pub const PROVIDER: &str = "syncthing";
-
-/// Per-request timeout. Syncthing answers these reads promptly; a probe that
-/// hangs is a failed probe, not a slow one.
 const TIMEOUT_MS: u64 = 8_000;
 
-/// A registered endpoint's reachable base URL and API key.
 pub struct SyncthingTarget {
     pub base: String,
     pub key: secrets::Secret<String>,
 }
 
-/// Resolve a registered `syncthing` endpoint: the first reachable route and the
-/// API key stored against the endpoint by `syncthing.create --apikey`.
 pub async fn resolve(endpoint: &str) -> Result<SyncthingTarget, String> {
-    let row = endpoint_db::require(endpoint).map_err(|e| e.to_string())?;
-    let key = api_key(endpoint)?;
-    let base = route::resolve_reachable(endpoint, &row.routes, row.insecure)
+    let inst = instance::named(endpoint)?;
+    let key = instance::api_key(&inst)?;
+    let base = route::resolve_reachable(endpoint, &inst.config.routes, inst.config.insecure)
         .await
-        .map_err(|e| format!("syncthing endpoint '{endpoint}': {e}"))?;
+        .map_err(|e| format!("syncthing instance '{endpoint}': {e}"))?;
     let base = base.trim_end_matches('/').to_string();
-    require_tls(endpoint, &base, row.allow_plaintext)?;
+    require_tls(endpoint, &base, inst.config.allow_plaintext)?;
     Ok(SyncthingTarget { base, key })
 }
 
-/// The API key grants full control of the node, so it is only sent over
-/// `https` unless the endpoint opts in with `allow_plaintext`.
 pub fn require_tls(endpoint: &str, base: &str, allow_plaintext: bool) -> Result<(), String> {
     if allow_plaintext
         || base
@@ -60,15 +38,6 @@ pub fn require_tls(endpoint: &str, base: &str, allow_plaintext: bool) -> Result<
     ))
 }
 
-/// `endpoint`'s API key. A missing key is a configuration gap, surfaced as an
-/// error so the endpoint reads unhealthy rather than silently "connected".
-pub fn api_key(endpoint: &str) -> Result<secrets::Secret<String>, String> {
-    secrets::resolve_scoped(PROVIDER, endpoint, "apikey")
-        .map_err(|e| format!("syncthing endpoint '{endpoint}': {e}"))
-}
-
-/// The kind of a transport failure. Tool errors reach `role = "any"` callers
-/// and the host's error text embeds the route, so only the kind is surfaced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SyncthingErrorKind {
     ConnectionRefused,
@@ -135,8 +104,6 @@ fn malformed(endpoint: &str, path: &str, err: plugin_toolkit::anyhow::Error) -> 
     format!("{endpoint}{path}: malformed response")
 }
 
-/// GET `{base}{path}`, decoding JSON into `T`. `key` is sent as `X-API-Key`
-/// when `Some`; Syncthing's `/rest/noauth/*` paths need no key.
 pub fn get_json<T: serde::de::DeserializeOwned>(
     client: &Client,
     endpoint: &str,
@@ -158,7 +125,6 @@ pub fn get_json<T: serde::de::DeserializeOwned>(
     resp.json::<T>().map_err(|e| malformed(endpoint, path, e))
 }
 
-/// `method` `{base}{path}` with a JSON body; the reply body is ignored.
 pub fn send_json<B: serde::Serialize>(
     client: &Client,
     method: &str,
@@ -210,13 +176,6 @@ fn send(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn apikey_is_keyed_to_the_endpoint_not_its_address() {
-        let name = secrets::scoped_name(PROVIDER, "node-a", "apikey").unwrap();
-        assert_eq!(name.as_str(), "syncthing.node-a.apikey");
-        assert!(plugin_toolkit::runtime::validate_endpoint_name("192.0.2.10").is_err());
-    }
 
     #[test]
     fn transport_error_names_endpoint_not_route() {

@@ -1,3 +1,4 @@
+use plugin_toolkit::prelude::orca;
 use plugin_toolkit::client::Client;
 use plugin_toolkit::storage::replication_status::ReplicationStatusProvider;
 use plugin_toolkit::storage::{
@@ -384,8 +385,17 @@ fn repair_node(
                 return Ok(false);
             }
             let errors: FolderErrors = node.get(client, &rest::folder_errors_path(&folder.id))?;
-            if errors.errors.unwrap_or_default().is_empty() {
+            if errors.errors.as_ref().is_none_or(Vec::is_empty) {
                 return Ok(false);
+            }
+            if !folder.ignore_perms && !errors.chmod_blocked().is_empty() {
+                node.send(
+                    client,
+                    "PATCH",
+                    &rest::folder_path(&folder.id),
+                    &plugin_toolkit::serde_json::json!({ "ignorePerms": true }),
+                )?;
+                notes.push(format!("{}: ignorePerms turned on", node.name));
             }
             restart(client, node, folder, &folder.folder_type)?;
             Ok(true)
@@ -411,7 +421,7 @@ fn repair_node(
     }
 }
 
-#[plugin_toolkit::derive::orca_async]
+#[orca::seam]
 impl ReplicationStatusProvider for SyncthingReplication {
     fn name(&self) -> &str {
         self.provider

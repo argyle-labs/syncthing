@@ -1,16 +1,4 @@
-//! `.stignore` validation by datastore kind. A PBS datastore is restorable only
-//! with its chunk store, index files, blobs and owner files; ignoring any of them
-//! leaves a replica of empty snapshot skeletons that looks healthy in Syncthing.
-//!
-//! Pattern semantics follow Syncthing's ignore docs: the first matching pattern
-//! decides; `!` re-includes; `(?i)` folds case; `(?d)` marks deletable; prefixes
-//! combine in any order. `*` and `?` stay within a path component, `**` crosses
-//! components, `[...]` is a character class, `{a,b}` is alternation, and the
-//! escape character (`\` unless set by a `#escape=X` line) makes the next
-//! character literal. Unanchored patterns match at any depth, and a pattern that
-//! matches a directory also covers its contents.
 
-/// Representative PBS datastore paths that must replicate.
 pub const PBS_REQUIRED: &[&str] = &[
     ".chunks/0a1b",
     ".chunks/0a1b/0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9",
@@ -29,7 +17,7 @@ pub const PBS_REQUIRED: &[&str] = &[
 
 use plugin_toolkit::prelude::*;
 
-#[orca_struct(eq, description = "A required path that the ignore patterns exclude.")]
+#[orca::object(eq)]
 pub struct Violation {
     pub path: String,
     pub pattern: String,
@@ -41,7 +29,6 @@ struct Pattern {
     negate: bool,
     fold: bool,
     anchored: bool,
-    /// Brace-expanded glob bodies.
     globs: Vec<Vec<Tok>>,
 }
 
@@ -57,8 +44,6 @@ enum Tok {
     },
 }
 
-/// Ignore violations for a PBS datastore folder, given its ignore lines.
-/// `#include` lines are not followed; pass already-expanded lines.
 pub fn pbs_violations(stignore: &str) -> Vec<Violation> {
     let patterns = parse(stignore);
     PBS_REQUIRED
@@ -145,7 +130,6 @@ impl Pattern {
     }
 }
 
-/// `{a,b}` alternation, nested and escaped braces respected.
 fn expand_braces(s: &str, escape: Option<char>) -> Vec<String> {
     let chars: Vec<char> = s.chars().collect();
     let mut i = 0;
@@ -231,7 +215,6 @@ fn compile(s: &str, escape: Option<char>) -> Vec<Tok> {
     out
 }
 
-/// Parse `[...]` starting at `start`; `None` when unterminated (then literal).
 fn class(chars: &[char], start: usize, escape: Option<char>) -> Option<(Tok, usize)> {
     let mut i = start + 1;
     let negated = matches!(chars.get(i), Some('!') | Some('^'));
@@ -322,7 +305,6 @@ mod tests {
     fn prefixes_parse_in_any_order_once() {
         assert!(pbs_violations("(?i)!.CHUNKS\n*\n").len() < PBS_REQUIRED.len());
         assert!(pbs_violations("(?d)(?i)!.CHUNKS\n.chunks\n").is_empty());
-        // A second `!` is part of the body, so this is a plain ignore of `!x`.
         assert!(pbs_violations("!!x\n").is_empty());
     }
 
@@ -354,7 +336,6 @@ mod tests {
     #[test]
     fn namespaces_and_host_groups_are_covered() {
         assert_eq!(pbs_violations("ns\n").len(), 4);
-        // Two top-level host paths plus one namespaced.
         assert_eq!(pbs_violations("host\n").len(), 3);
     }
 }

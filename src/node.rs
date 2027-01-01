@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::api;
 use crate::rest::{self, Folder, SystemStatus};
-use crate::tools::endpoint_db;
+use crate::instance;
 
 pub struct Registered {
     pub id: String,
@@ -16,14 +16,13 @@ pub struct Registered {
 }
 
 pub fn registered() -> Result<Vec<Registered>, StorageError> {
-    let rows = endpoint_db::list_with_ids().map_err(|e| StorageError::Other(e.to_string()))?;
-    Ok(rows
+    Ok(instance::enabled()
+        .map_err(StorageError::Other)?
         .into_iter()
-        .filter(|(_, row)| row.enabled)
-        .map(|(id, row)| Registered {
-            id,
-            name: row.name,
-            routes: row.routes,
+        .map(|i| Registered {
+            id: i.id,
+            name: i.name,
+            routes: i.config.routes,
         })
         .collect())
 }

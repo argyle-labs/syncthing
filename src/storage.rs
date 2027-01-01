@@ -1,3 +1,4 @@
+use plugin_toolkit::prelude::orca;
 use std::collections::{BTreeMap, BTreeSet};
 
 use plugin_toolkit::client::Client;
@@ -90,7 +91,7 @@ fn read(client: &Client, node: &Node, held: &mut BTreeMap<String, Holding>) -> R
     Ok(())
 }
 
-#[plugin_toolkit::derive::orca_async]
+#[orca::seam]
 impl StorageBackend for SyncthingStorage {
     fn name(&self) -> &str {
         self.provider

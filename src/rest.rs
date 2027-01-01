@@ -206,6 +206,21 @@ pub struct FolderErrors {
     pub errors: Option<Vec<FolderError>>,
 }
 
+impl FolderErrors {
+    pub fn chmod_blocked(self) -> Vec<String> {
+        self.errors
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| {
+                let msg = e.error.to_ascii_lowercase();
+                (msg.contains("chmod") || msg.contains("setting permissions"))
+                    && msg.contains("operation not permitted")
+            })
+            .map(|e| format!("{}: {}", e.path, e.error))
+            .collect()
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct FolderError {
     #[serde(default)]
